@@ -28,9 +28,15 @@ belli olacak biçimde (`| Kira | 12.500,00 TL |`) tek satırda verilir; sayfanı
 tek hücreli çerçeveler ve 2.000 karakteri aşan satırlar satır satır kalır. Alt bilgi belgenin
 sonuna alınır ve modele hangi satırların üst ya da alt bilgi olduğu söylenir.
 
+**UYAP şablon alanlarının değeri yerine konur.** UYAP'ın şablondan ürettiği belgelerde metnin bir
+bölümü (dosya numarası, taraflar, tutar tablosu) ayrı bir `<data>` bölümünde durur, metinde
+yerine yalnız alanın adı yazılıdır. Eklenti değerleri UYAP'ın kuralıyla yerine koyar: kayıt
+başına yinelenen paragraflar, parçalar ve tablo satırları, koşullu alanlar, numaralar ve imza
+tablosu dahil. Verisi olmayan alan ve bölüm UYAP'taki gibi görünmez, ama kaç tane olduğu modele
+ve panelde söylenir.
+
 **Metinde olmayan şeyler de söylenir.** Belgede görsel ya da barkod varsa sayısı, arşivde
-e-imza paketi varsa bunun doğrulanmadığı, belge UYAP şablon alanları taşıyorsa değerler yerine
-alan adlarının yazılı olduğu modele not edilir.
+e-imza paketi varsa bunun doğrulanmadığı modele not edilir.
 
 **`/udf <dosya yolu>` belgeyi kendi panelinde açar.** Panel kalın, italik, altı ve üstü çizili
 yazıyı, orta ve sağ hizayı, tabloları ve liste numaralarını çizer; üst ve alt bilgi soluk
@@ -156,9 +162,10 @@ uğramaz; `.udf` dosyasına inmeyen bir yazma da dokunulmadan geçer.
 - **Sayfa görünümü değildir.** Kenar boşlukları, yazı tipi, punto, renk, sayfa sonları ve
   görseller panele taşınmaz; panel bir sayfa değil, metin akışıdır. Kalın, italik ve hiza gibi
   biçim bilgisi yalnız panelde görünür, modele giden metinde yoktur.
-- **UYAP şablon alanlarının değeri gösterilmez.** Kimi UYAP belgesinde metnin bir bölümü dosyanın
-  `<data>` bölümünden gelir; eklenti orada değerin yerine alanın adını gösterir ve
-  belgenin eksik olduğunu söyler. Böyle bir belgenin tam metni ancak UYAP'ta görülür.
+- **Şablon alanları her belgede çözülemeyebilir.** Öğelerin metindeki yerleri tutarsızsa, açılmış
+  belge 200.000 öğeyi ya da 4 milyon karakteri aşıyorsa ya da `content.xml` 4 MiB sınırında
+  kesildiyse metin şablondaki hâliyle, alanların değeri yerine adıyla verilir ve bu açıkça
+  söylenir. Böyle bir belgenin tam metni ancak UYAP'ta görülür.
 - E-imza paketinin (`sign.sgn`) yalnız varlığı söylenir: içi okunmaz, imza doğrulanmaz. Parolayla şifrelenmiş bir arşiv
   açılmaz; sebebi söylenir.
 - Zip olmayan `.udf` dosyaları da tanınır: sıkıştırılmadan düz XML olarak kaydedilmiş
@@ -179,11 +186,12 @@ Tip denetimi, Claude Code'un eklentiyi ilk yüklediğinde `.claude-plugin/types/
 tipleri kullanır; bu yüzden önce eklenti bir kez `--plugin-dir` ile yüklenmeli. TypeScript 5.9
 gerekir; 5.6, bu tiplerde derinlik sınırına takılır.
 
-`hooks/register.tsx` kancaları, izinleri ve paneli; `hooks/yapi.ts` belgenin yapısını (liste,
-tablo, üst ve alt bilgi, biçim); `hooks/xml.ts` XML okuyucusunu taşır.
+`hooks/register.tsx` kancaları, izinleri ve paneli; `hooks/alanlar.ts` UYAP şablon alanlarını;
+`hooks/yapi.ts` belgenin yapısını (liste, tablo, üst ve alt bilgi, biçim); `hooks/xml.ts` XML
+okuyucusunu taşır.
 
-Testler 118 senaryoyu kapsar: okuma ve sayfalama, liste numaraları ve tablolar, metnin hiçbir
-durumda kaybolmaması, bozuk, şifreli ya da alışılmadık UDF
+Testler 150 senaryoyu kapsar: okuma ve sayfalama, liste numaraları ve tablolar, şablon
+alanları, metnin hiçbir durumda kaybolmaması, bozuk, şifreli ya da alışılmadık UDF
 biçimleri, `unzip` olmayan sistemler, izin zinciri (metninde "binary file" geçen retler,
 `updatedInput` yönlendirmesi, bağ değişimi ve çekirdek yönlendirme yazımları dahil), yazma
 koruması, ayrıştırmanın doğrusal kalması, `/udf` yol çözümü, sağ tık menüsü ve panelin çizim

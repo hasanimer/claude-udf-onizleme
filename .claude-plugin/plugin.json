@@ -2,7 +2,7 @@
   "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
   "name": "udf-onizleme",
   "displayName": "UDF Önizleme",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "UYAP UDF dosyalarını Claude Code'da okunur kılar: Read aracı .udf okuduğunda ham zip yerine düz metni liste numaraları ve tablolarıyla döndürür; /udf komutu ve masaüstünde sağ tık menüsü belgeyi transkriptin yanındaki panelde gösterir. Read'de izin kuralları, izin diyaloğu ve PreToolUse hook'ları atlanmaz; izin aynı dosyanın tek satırlık bir Read'iyle sorulur. Panel, Read izin kurallarının reddettiği yolu açmaz; onay gerektiren yolu yalnız siz istediğinizde (komutu yazdığınızda ya da menüden seçtiğinizde), diyalog açmadan açar. Belge bozulmasın diye Write, Edit ve NotebookEdit'in .udf dosyasına yazmasını reddeder; başka araç çağrılarına dokunmaz. Arşiv yerelde unzip ya da tar ile açılır; ağ erişimi yok, eklenti diske bir şey yazmaz.",
   "author": {
     "name": "Hasan İmer Akın",

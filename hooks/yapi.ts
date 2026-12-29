@@ -1,4 +1,3 @@
-import { xmlAgaci } from './xml'
 import type { XmlOgesi } from './xml'
 
 /** Aynı biçimle yazılmış bir metin parçası. */
@@ -31,8 +30,6 @@ export type Yapi = {
   ust: Blok[]
   govde: Blok[]
   alt: Blok[]
-  /** Belge, değeri `<data>` bölümünden gelen şablon alanları taşıyor. */
-  alan: boolean
 }
 
 type Nitelikler = Record<string, string>
@@ -47,7 +44,7 @@ const DERINLIK = 64
  * Çocuklara geçen nitelikler: yalnız biçimi ve listeyi belirleyenler. Hepsi
  * geçseydi uydurma bir belgede süre, nitelik ile öğe sayısının çarpımıyla büyürdü.
  */
-const GECEN = new Set([
+export const GECEN = new Set([
   'bold', 'italic', 'underline', 'strike', 'strikethrough', 'Alignment',
   'Bulleted', 'BulletType', 'Numbered', 'NumberType', 'NumberSetted', 'StartNumber', 'ListId', 'ListLevel',
   ...Array.from({ length: 9 }, (_, i) => `SecListTypeLevel${i + 1}`),
@@ -133,7 +130,7 @@ function genislikler(s: string | undefined): number[] | undefined {
   return s && liste.every(n => Number.isFinite(n) && n > 0) ? liste : undefined
 }
 
-const ogeleri = (oge: XmlOgesi, ad?: string) =>
+export const ogeleri = (oge: XmlOgesi, ad?: string) =>
   oge.cocuklar.filter((c): c is XmlOgesi => typeof c !== 'string' && (ad === undefined || c.ad === ad))
 
 const nitelikleri = (oge: XmlOgesi): Nitelikler => Object.fromEntries(oge.nitelikler)
@@ -182,31 +179,26 @@ function yapraklari(ogeler: XmlOgesi[], derinlik = 0): XmlOgesi[] | null {
   return cikti
 }
 
+/** `<elements>`in üç bölgesi; dosyadaki sırası ne olursa olsun üst bilgi, gövde, alt bilgi. */
+const bolgeleri = (ogeler: XmlOgesi) => ({
+  ust: ogeleri(ogeler, 'header'),
+  govde: ogeleri(ogeler).filter(o => o.ad !== 'header' && o.ad !== 'footer'),
+  alt: ogeleri(ogeler, 'footer'),
+})
+
+/** Bir metin yaprağı ve havuzda gösterdiği aralık. */
+export type Yaprak = { oge: XmlOgesi; bas: number; son: number }
+
 /**
- * Belgenin `<elements>` ağacı: paragraflar, liste işaretleri, tablolar, üst ve
- * alt bilgi. UDF'nin metni tek bir havuzda durur, öğeler ona ofsetle bağlanır;
- * liste numaraları havuzda hiç yoktur, UYAP onları çizerken sayar.
- *
- * Metin kaybetmemek biçimden önce gelir. null döner (çağıran, havuzu olduğu
- * gibi verir) eğer: ağaç okunamıyorsa, ofsetler havuzun dışına taşıyor ya da
- * örtüşüyorsa, bir bölgede öğe sırası havuz sırası değilse, ya da bir yaprak
- * hiçbir satıra yazılmadıysa. Hiçbir öğenin göstermediği havuz metni atılmaz;
- * kendinden önceki yaprağın ardından yazılır.
+ * `<elements>` altındaki bütün metin yaprakları, havuzdaki sırayla. Ofsetlere
+ * güvenilemiyorsa null: ağaç fazla derin, bir yaprak havuzun dışına taşıyor,
+ * ikisi örtüşüyor ya da bir bölgede öğe sırası havuz sırası değil.
  */
-export function yapiCoz(xml: string, havuz: string, kesik: boolean): Yapi | null {
-  const kok = xmlAgaci(xml, kesik)
-  const ogeler = kok ? ogeleri(kok, 'elements')[0] : undefined
+export function yapraklariSirala(ogeler: XmlOgesi, havuz: string): Yaprak[] | null {
+  const { ust, govde, alt } = bolgeleri(ogeler)
+  const sirali: Yaprak[] = []
 
-  if (!kok || !ogeler) {
-    return null
-  }
-
-  const ustOgeler = ogeleri(ogeler, 'header')
-  const altOgeler = ogeleri(ogeler, 'footer')
-  const govdeOgeler = ogeleri(ogeler).filter(o => o.ad !== 'header' && o.ad !== 'footer')
-  const sirali: { oge: XmlOgesi; bas: number; son: number }[] = []
-
-  for (const bolge of [ustOgeler, govdeOgeler, altOgeler]) {
+  for (const bolge of [ust, govde, alt]) {
     const yapraklar = yapraklari(bolge)
     let onceki = 0
 
@@ -227,21 +219,43 @@ export function yapiCoz(xml: string, havuz: string, kesik: boolean): Yapi | null
     }
   }
 
-  if (!sirali.length) {
-    return havuz.trim() === '' ? { ust: [], govde: [], alt: [], alan: false } : null
+  sirali.sort((a, b) => a.bas - b.bas)
+
+  return sirali.some(({ son }, i) => (sirali[i + 1]?.bas ?? son) < son) ? null : sirali
+}
+
+/**
+ * Belgenin `<elements>` ağacı: paragraflar, liste işaretleri, tablolar, üst ve
+ * alt bilgi. UDF'nin metni tek bir havuzda durur, öğeler ona ofsetle bağlanır;
+ * liste numaraları havuzda hiç yoktur, UYAP onları çizerken sayar.
+ *
+ * Metin kaybetmemek biçimden önce gelir. null döner (çağıran, havuzu olduğu
+ * gibi verir) eğer: ağaç okunamıyorsa, ofsetler havuzun dışına taşıyor ya da
+ * örtüşüyorsa, bir bölgede öğe sırası havuz sırası değilse, ya da bir yaprak
+ * hiçbir satıra yazılmadıysa. Hiçbir öğenin göstermediği havuz metni atılmaz;
+ * kendinden önceki yaprağın ardından yazılır.
+ */
+export function yapiCoz(kok: XmlOgesi | null, havuz: string, kesik: boolean): Yapi | null {
+  const ogeler = kok ? ogeleri(kok, 'elements')[0] : undefined
+
+  if (!kok || !ogeler) {
+    return null
   }
 
-  sirali.sort((a, b) => a.bas - b.bas)
+  const sirali = yapraklariSirala(ogeler, havuz)
+
+  if (!sirali) {
+    return null
+  }
+
+  if (!sirali.length) {
+    return havuz.trim() === '' ? { ust: [], govde: [], alt: [] } : null
+  }
 
   const metinler = new Map<XmlOgesi, YaprakMetni>()
 
   for (const [i, { oge, bas, son }] of sirali.entries()) {
     const sonraki = sirali[i + 1]
-
-    if (sonraki && sonraki.bas < son) {
-      return null
-    }
-
     const kendi = havuz.slice(bas, son)
     const sonra = havuz.slice(son, sonraki?.bas ?? havuz.length)
 
@@ -456,23 +470,13 @@ export function yapiCoz(xml: string, havuz: string, kesik: boolean): Yapi | null
   }
 
   const taban = coz(ogeler, {})
+  const bolgeler = bolgeleri(ogeler)
   // Gövde önce: üst ya da alt bilgideki bir liste gövdenin sayacını ilerletmesin.
-  const govde = bloklari(govdeOgeler, taban)
-  const ust = bloklari(ustOgeler, taban)
-  const alt = bloklari(altOgeler, taban)
+  const govde = bloklari(bolgeler.govde, taban)
+  const ust = bloklari(bolgeler.ust, taban)
+  const alt = bloklari(bolgeler.alt, taban)
 
-  if (yazilan !== metinler.size) {
-    return null
-  }
-
-  return {
-    ust,
-    govde,
-    alt,
-    alan:
-      ogeleri(kok, 'data').some(d => ogeleri(d).length > 0) &&
-      sirali.some(({ oge }) => oge.nitelikler.some(([ad]) => ad === 'fieldName' || ad === 'fieldGroupName')),
-  }
+  return yazilan === metinler.size ? { ust, govde, alt } : null
 }
 
 /** Aynı biçimdeki komşu parçaları birleştirir: UYAP bir satırı kelime kelime de bölebiliyor. */
