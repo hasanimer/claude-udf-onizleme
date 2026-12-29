@@ -20,11 +20,31 @@ yanıttaki büyük okumalar o yarıyı paylaşır. Alt ajanlarda `allow_large` n
 sınırlıdır. Model her okumada, bunun UDF'den çıkarılmış metin olduğunu ve dosyanın `Write` ya
 da `Edit` ile değiştirilemeyeceğini söyleyen kısa bir not da alır.
 
-**`/udf <dosya yolu>` belgeyi kendi panelinde açar.** Panel kaydırılabilir. Claude Code bir
+**Belgenin yapısı metinle birlikte gelir.** UDF liste numaralarını metne yazmaz, UYAP onları
+çizerken sayar; düz metin çıkaran bir araç "3. talep"in 3'ünü sessizce düşürür. Eklenti
+numaraları UYAP'ın kuralıyla sayar: düzeyler, elle verilmiş başlangıç, Türk alfabesiyle harfli
+listeler (a, b, c, ç, d…), Roma rakamları ve madde işaretleri. Tablo satırları hücre sınırları
+belli olacak biçimde (`| Kira | 12.500,00 TL |`) tek satırda verilir; sayfanın bütününü taşıyan
+tek hücreli çerçeveler ve 2.000 karakteri aşan satırlar satır satır kalır. Alt bilgi belgenin
+sonuna alınır ve modele hangi satırların üst ya da alt bilgi olduğu söylenir.
+
+**Metinde olmayan şeyler de söylenir.** Belgede görsel ya da barkod varsa sayısı, arşivde
+e-imza paketi varsa bunun doğrulanmadığı, belge UYAP şablon alanları taşıyorsa değerler yerine
+alan adlarının yazılı olduğu modele not edilir.
+
+**`/udf <dosya yolu>` belgeyi kendi panelinde açar.** Panel kalın, italik, altı ve üstü çizili
+yazıyı, orta ve sağ hizayı, tabloları ve liste numaralarını çizer; üst ve alt bilgi soluk
+görünür. Panel kaydırılabilir. Claude Code bir
 çizimde en çok 100.000 karakter gösterebildiği için uzun belgeler bölümlere ayrılır ve
 bölümler arasında düğmeyle geçilir. `~`, göreli yol, tırnaklı yol, terminale sürüklenen
 (ters bölülü) yol ve Windows yolları (sürücü harfi, UNC, Git Bash'in `/c/...` yazımı) kabul
 edilir.
+
+**Masaüstü uygulamasında sağ tıkla açılır.** Sohbette bir `.udf` dosyasının bağlantısına, kod
+olarak yazılmış yoluna ya da seçtiğiniz bir yola sağ tıklayınca menüye **UDF'yi panelde aç**
+satırı gelir; altında açılacak dosyanın tam yolu yazar. Ağ konumundaki bir dosya için satır
+gösterilmez, çünkü yolu model ya da okunan bir sayfa yazmış olabilir; oradaki bir dosyayı
+`/udf` ile kendiniz açabilirsiniz.
 
 **`.udf` dosyalarını yazma araçlarına karşı korur.** `Write`, `Edit` ya da `NotebookEdit`
 bir `.udf` dosyasına, dosya var olsun olmasın, yazmaya kalkarsa reddedilir. Karar, Claude
@@ -36,7 +56,10 @@ bozulurdu. Yeni bir UDF için UDF üreten bir araç kullanılmalı. Koruma dosya
 
 Çıkarılan metin UDF'nin kendi kurallarına göre temizlenir: satır sonları birleştirilir,
 bölünmüş CDATA blokları birleşir, XML varlıkları çözülür ve UDF'nin her gömülü görsel ya da
-barkod için metne koyduğu `¸` yer tutucusu silinir.
+barkod için metne koyduğu `¸` yer tutucusu silinir. Yapı ancak metnin tamamı hesaba
+katılabiliyorsa uygulanır: öğelerin gösterdiği yerler örtüşüyor, metnin dışına taşıyor ya da
+sırası tutmuyorsa metin UDF'de durduğu gibi, numarasız ve tablosuz verilir. Hiçbir öğenin
+göstermediği metin de atılmaz.
 
 ## Kurulum
 
@@ -60,8 +83,11 @@ Masaüstü uygulamasında: komut kutusunun yanındaki **+** → **Plugins** → 
 ## Gereksinimler
 
 - Claude Code'un mod destekleyen bir sürümü (terminalde 2.1.287, masaüstünde 2.1.286 ve sonrası).
+  Sağ tık menüsü daha yeni bir masaüstü sürümü ister; olmayan sürümde yalnız o satır çıkmaz.
 - Arşivi açmak için `unzip` (macOS ve çoğu Linux'ta kuruludur). `unzip` yoksa zip okuyabilen
-  bir `tar` (macOS ve Windows'taki bsdtar) kullanılır; Linux'un GNU tar'ı zip okumaz.
+  bir `tar` (macOS'taki bsdtar) kullanılır; Linux'un GNU tar'ı zip okumaz.
+- Windows'ta ek bir şey gerekmez: sistemin kendi `tar`'ı (`System32\tar.exe`) kullanılır. Onun
+  açamadığı, adında emoji ya da Arapça gibi harfler olan bir dosya için Git'in `unzip`'i denenir.
 
 ## Kullanım
 
@@ -91,23 +117,25 @@ Eklenti Claude Code'un izin sistemini atlamaz. Model bir `.udf` okumak istediği
    macOS çekirdeğinin yönlendirdiği `/.vol`, `/.file`, `/.nofollow` ve `/.resolve`
    yazımları ise hiç açılmaz.
 
-`/udf` de `Read` kurallarını sorar ve reddedilen yolu açmaz. Komutu siz yazdığınızda izin
-diyaloğu açılmaz, `PreToolUse` hook'ları sorulmaz; onay gerektiren bir yol, komut sizden
-değil de bir eklentiden ya da başka bir oturumdan geldiyse açılmaz.
+`/udf` ve sağ tık menüsü de `Read` kurallarını sorar ve reddedilen yolu açmaz. Komutu siz
+yazdığınızda ya da menüden seçtiğinizde izin diyaloğu açılmaz, `PreToolUse` hook'ları
+sorulmaz; onay gerektiren bir yol, komut sizden değil de bir eklentiden ya da başka bir
+oturumdan geldiyse açılmaz.
 
 Yani `permissions.deny` ile korunan bir klasördeki UDF, eklenti kurulu olsa da okunamaz.
 
 ## Ne çalıştırır, ne gönderir, ne saklar
 
 - **Çalıştırdığı:** yalnız `.udf` dosyaları için, yerelde `unzip -P '' -p <dosya> content.xml`
-  (yoksa `tar --passphrase - -xOf`). Komut kabuktan geçmez; dosya adı argüman olarak verilir.
+  (yoksa `tar --passphrase - -xOf`) ve e-imza paketi var mı diye üye adları için
+  `unzip -Z1 <dosya>` (yoksa `tar -tf`). Windows'ta önce `System32\tar.exe` çalışır. Komut kabuktan geçmez; dosya adı argüman olarak verilir.
   Sabit parola, şifreli bir arşivde terminalden parola istenmesini önler.
 - **Okuduğu:** dosyanın var olup olmadığına, türüne ve bağlarının çözüldüğü gerçek yola
   Claude Code'un dosya arayüzüyle bakar; göreli bir yolu oturum dizinine bağlar. Zip olmayan
   bir `.udf`'yi (düz XML olarak kaydedilmiş belge) ya da türünü söylemek için dosyanın
   kendisini (en çok 4 MiB) okur. `allow_large` istendiğinde okuma sınırı için oturumun bağlam
-  doluluğuna bakar. Ortam değişkeni olarak yalnız `~` ile başlayan bir yolu açmak için `HOME`
-  (Windows'ta `USERPROFILE`).
+  doluluğuna bakar. Ortam değişkeni olarak `~` ile başlayan bir yolu açmak için `HOME`
+  (Windows'ta `USERPROFILE`), Windows'ta sistemin `tar`'ını bulmak için `SystemRoot`.
 - **Gönderdiği:** hiçbir şey. Eklenti ağa çıkmaz, telemetri toplamaz, başka bir servise veri
   aktarmaz. Metin yalnız sizin oturumunuzdaki modele, `Read`'in kendi sonucu olarak gider ve
   her araç sonucu gibi Claude Code'un oturum kaydına girer.
@@ -125,9 +153,13 @@ uğramaz; `.udf` dosyasına inmeyen bir yazma da dokunulmadan geçer.
 - **Dosya önizleme panelini değiştirmez.** Bir `.udf` dosyasına tıklandığında açılan yerleşik
   görüntüleyici Claude Code'un kendi alanıdır, eklentilere kapalıdır; orada "ikili veri" uyarısı
   sürer. `/udf` bunun yerine eklentinin kendi panelini açar.
-- **Yalnız metin aktarılır.** Sayfa düzeni (kenar boşlukları, yazı tipi, punto, hizalama,
-  kalın/italik) panele taşınmaz; panel bir sayfa değil, metin akışıdır.
-- E-imza paketi (`sign.sgn`) okunmaz ve imza doğrulanmaz. Parolayla şifrelenmiş bir arşiv
+- **Sayfa görünümü değildir.** Kenar boşlukları, yazı tipi, punto, renk, sayfa sonları ve
+  görseller panele taşınmaz; panel bir sayfa değil, metin akışıdır. Kalın, italik ve hiza gibi
+  biçim bilgisi yalnız panelde görünür, modele giden metinde yoktur.
+- **UYAP şablon alanlarının değeri gösterilmez.** Kimi UYAP belgesinde metnin bir bölümü dosyanın
+  `<data>` bölümünden gelir; eklenti orada değerin yerine alanın adını gösterir ve
+  belgenin eksik olduğunu söyler. Böyle bir belgenin tam metni ancak UYAP'ta görülür.
+- E-imza paketinin (`sign.sgn`) yalnız varlığı söylenir: içi okunmaz, imza doğrulanmaz. Parolayla şifrelenmiş bir arşiv
   açılmaz; sebebi söylenir.
 - Zip olmayan `.udf` dosyaları da tanınır: sıkıştırılmadan düz XML olarak kaydedilmiş
   belgeler okunur; UYAP'ın `<dava>` kökü taşıyan dosya bilgisi dökümleri girintili bir alan
@@ -147,10 +179,16 @@ Tip denetimi, Claude Code'un eklentiyi ilk yüklediğinde `.claude-plugin/types/
 tipleri kullanır; bu yüzden önce eklenti bir kez `--plugin-dir` ile yüklenmeli. TypeScript 5.9
 gerekir; 5.6, bu tiplerde derinlik sınırına takılır.
 
-Testler 84 senaryoyu kapsar: okuma ve sayfalama, bozuk, şifreli ya da alışılmadık UDF
+`hooks/register.tsx` kancaları, izinleri ve paneli; `hooks/yapi.ts` belgenin yapısını (liste,
+tablo, üst ve alt bilgi, biçim); `hooks/xml.ts` XML okuyucusunu taşır.
+
+Testler 118 senaryoyu kapsar: okuma ve sayfalama, liste numaraları ve tablolar, metnin hiçbir
+durumda kaybolmaması, bozuk, şifreli ya da alışılmadık UDF
 biçimleri, `unzip` olmayan sistemler, izin zinciri (metninde "binary file" geçen retler,
 `updatedInput` yönlendirmesi, bağ değişimi ve çekirdek yönlendirme yazımları dahil), yazma
-koruması, ayrıştırmanın doğrusal kalması, `/udf` yol çözümü ve panelin çizim sınırları. Claude Code 2.1.289 ve 2.1.308'in test kitleriyle geçer.
+koruması, ayrıştırmanın doğrusal kalması, `/udf` yol çözümü, sağ tık menüsü ve panelin çizim
+sınırları. Claude Code 2.1.352'nin test kitiyle hepsi geçer; 2.1.289 ve 2.1.308'de yalnız, o
+sürümlerde bulunmayan sağ tık menüsünün üç testi kalır.
 
 ## Lisans
 

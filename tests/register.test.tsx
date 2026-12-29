@@ -692,7 +692,8 @@ test('unzip yoksa (Windows) zip okuyan tar ile açılır', async ($, on) => {
   })
 
   expect(dosyasi(await oku($, { file_path: UDF })).content).toBe(METIN)
-  expect(argvler.map(a => a[0])).toEqual(['unzip', 'tar'])
+  // Üçüncüsü imza listesi: arşivi hangi araç açtıysa ona sorulur.
+  expect(argvler.map(a => a.slice(0, 2))).toEqual([['unzip', '-P'], ['tar', '--passphrase'], ['tar', '-tf']])
 })
 
 const unzipsiz = (tar: ProcessRunResult) => (argv: readonly string[]) => {
@@ -811,7 +812,7 @@ test('/udf yolu ~, tırnak, @ ve ters bölü kaçışından arındırıp mutlak 
     await $.command.run({ command: 'udf', args, ...CAGRI })
   }
 
-  expect(argvler.map(a => a.at(-2))).toEqual([
+  expect(argvler.filter(a => a.at(-1) === 'content.xml').map(a => a.at(-2))).toEqual([
     '/Users/av/Belgeler/a.udf',
     '/kasa/b c.udf',
     '/kasa/d.udf',
@@ -829,7 +830,7 @@ test('/udf Windows yollarını (sürücü harfi, UNC, göreli) bozmaz', async ($
     await $.command.run({ command: 'udf', args, ...CAGRI })
   }
 
-  expect(argvler.map(a => a.at(-2))).toEqual([
+  expect(argvler.filter(a => a.at(-1) === 'content.xml').map(a => a.at(-2))).toEqual([
     'C:\\Belgeler\\a.udf',
     '\\\\sunucu\\pay\\b.udf',
     '/kasa/belgeler\\c.udf',

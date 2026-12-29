@@ -1,5 +1,5 @@
 {
-  "description": "Read aracının .udf okumasını düz metne çevirir, Write/Edit/NotebookEdit'in .udf yollarına yazmasını reddeder, /udf komutunu kaydeder ve açılan belgeyi kendi panelinde çizer",
+  "description": "Read aracının .udf okumasını düz metne çevirir, Write/Edit/NotebookEdit'in .udf yollarına yazmasını reddeder, /udf komutunu ve masaüstünün sağ tık menüsüne \"UDF'yi panelde aç\" satırını ekler, açılan belgeyi kendi panelinde çizer",
   "modules": [
     "./register.tsx"
   ]
