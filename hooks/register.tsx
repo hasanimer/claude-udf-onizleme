@@ -6,6 +6,7 @@ import type {
   Register,
   ToolCallResult,
 } from 'claude-code'
+import { adiylaDuranVarMi, alanlariCoz, alanVarMi, veriBolumu } from './alanlar'
 import { varliklariCoz, xmlAgaci } from './xml'
 import type { XmlOgesi } from './xml'
 import { metneDok, satirlari, satirMetni, yapiCoz } from './yapi'
@@ -13,8 +14,17 @@ import type { Blok, Parca, Satir, Yapi } from './yapi'
 
 type OkunanDosya = BuiltinToolResults['Read']
 
+/**
+ * UYAP şablon alanı taşıyan belgede metinde olmayanlar. `adiyla`: alanlar
+ * çözülemedi, metinde değerlerinin yerine adları duruyor; neden ve bunun kesin
+ * olup olmadığı. Yoksa alanlar çözüldü: verisi bulunmayanların yeri `bos`,
+ * kaydı bulunmayan şablon bölümleri `gizli`, ikisi de UYAP'taki gibi.
+ */
+type AlanDurumu = { adiyla: string; kesin: boolean } | { bos: number; gizli: number }
+
 /** Bir UDF'den okunan belge. */
 type Belge = Yapi & {
+  alan?: AlanDurumu
   /** Gömülü görsel ve barkod sayısı: "2", kesilmiş bir belgede "en az 2"; yoksa boş. */
   gorsel: string
   /** Arşivin üye adlarını veren komut, onu açan araçla; dosya zip değil de düz XML ise yok. */
@@ -624,9 +634,57 @@ const duzBelge = (metin: string): Belge => ({
   ust: [],
   govde: satirla(metin).map(satir => ({ parcalar: satir === '' ? [] : [{ metin: satir }] })),
   alt: [],
-  alan: false,
   gorsel: '',
 })
+
+/**
+ * Belgenin yapısı ve metni. Şablon alanı taşıyan belgede alanların değeri önce
+ * yerine konur; konamıyorsa belge şablondaki hâliyle verilir, sebebi `alan`da.
+ */
+function belgeYapisi(xml: string, metin: string, kesik: boolean, ogeler: string): Yapi & Pick<Belge, 'alan' | 'gorsel'> {
+  const kok = xmlAgaci(xml, kesik)
+  const sayi = ogeler.match(/<(?:image|barcode)\b/g)?.length
+  const olduguGibi = (alan?: AlanDurumu) => ({
+    ...(yapiCoz(kok, metin, kesik) ?? duzBelge(yerTutuculariSil(metin, ogeler, kesik))),
+    ...(alan ? { alan } : {}),
+    gorsel: sayi ? `${kesik ? 'en az ' : ''}${sayi}` : '',
+  })
+
+  if (!kok) {
+    // Ağaç kurulamadı: alan olup olmadığı yalnız etiketlerden anlaşılır.
+    return /\sfieldName\s*=/.test(ogeler) && /<data\b/.test(xml)
+      ? olduguGibi({ adiyla: 'öğe ağacı okunamadı', kesin: false })
+      : olduguGibi()
+  }
+
+  if (!alanVarMi(kok)) {
+    return olduguGibi()
+  }
+
+  if (kesik) {
+    // Veri bölümü öğelerden sonra gelir, kesiğin ötesinde kalır: varlığı ancak metinden anlaşılır.
+    return adiylaDuranVarMi(kok, metin)
+      ? olduguGibi({ adiyla: 'content.xml 4 MiB sınırında kesildi, veri bölümü görülemiyor', kesin: false })
+      : olduguGibi()
+  }
+
+  const veri = veriBolumu(kok)
+
+  if (!veri) {
+    return olduguGibi()
+  }
+
+  try {
+    const { kok: acik, havuz, bos, gizli, gorsel } = alanlariCoz(kok, veri, metin)
+    const yapi = yapiCoz(acik, havuz, false)
+
+    return yapi
+      ? { ...yapi, ...(bos || gizli ? { alan: { bos, gizli } } : {}), gorsel: gorsel ? String(gorsel) : '' }
+      : olduguGibi({ adiyla: 'açılan belgenin yapısı kurulamadı', kesin: true })
+  } catch (hata) {
+    return olduguGibi({ adiyla: mesaj(hata), kesin: true })
+  }
+}
 
 /** Arşivi açıp belgeyi çıkarır: satır sonları LF'ye indirgenmiş, yer tutucular silinmiş. */
 async function udfBelgesi($: EngineInterface, yol: string): Promise<Belge> {
@@ -637,12 +695,8 @@ async function udfBelgesi($: EngineInterface, yol: string): Promise<Belge> {
   const icerik = icerikMetni(xml)
 
   if (icerik?.kapandi) {
-    const ogeler = ogeListesi(xml, icerik.bitis)
-    const gorsel = ogeler.match(/<(?:image|barcode)\b/g)?.length
-
     return {
-      ...(yapiCoz(xml, icerik.metin, kesik) ?? duzBelge(yerTutuculariSil(icerik.metin, ogeler, kesik))),
-      gorsel: gorsel ? `${kesik ? 'en az ' : ''}${gorsel}` : '',
+      ...belgeYapisi(xml, icerik.metin, kesik, ogeListesi(xml, icerik.bitis)),
       ...(listele ? { listele } : {}),
     }
   }
@@ -676,6 +730,34 @@ async function udfBelgesi($: EngineInterface, yol: string): Promise<Belge> {
 
   throw new Error('content.xml içinde metin bulunamadı')
 }
+
+/** Şablon alanlarının eksikleri, panelin uyarı satırı için. */
+const alanUyarilari = (alan: AlanDurumu | undefined): string[] =>
+  !alan ? []
+  : 'adiyla' in alan ? [`şablon alanlarının değeri değil adı görünüyor${alan.kesin ? '' : ' olabilir'}`]
+  : [
+      ...(alan.bos ? [`${alan.bos} şablon alanının verisi yok, yeri boş`] : []),
+      ...(alan.gizli ? [`${alan.gizli} şablon bölümünün verisi yok, gösterilmiyor`] : []),
+    ]
+
+/** Şablon alanlarının eksikleri, modele giden not olarak. */
+const alanNotlari = (alan: AlanDurumu | undefined): string[] =>
+  !alan ? []
+  : 'adiyla' in alan ? [
+      `DİKKAT: Belge UYAP şablon alanları taşıyor ve çözülemedi (${alan.adiyla}). ` +
+        (alan.kesin
+          ? 'Alanların değeri yerine adı yazılı, gerçek değerler bu metinde yok; '
+          : 'Alanların değeri yerine adı yazılı olabilir; ') +
+        "belgenin tam metni ancak UYAP'ta görülür.",
+    ]
+  : [
+      ...(alan.bos
+        ? [`UYAP şablonundaki ${alan.bos} alanın değeri dosyada yok; yeri, UYAP'taki gibi, boş bırakıldı.`]
+        : []),
+      ...(alan.gizli
+        ? [`UYAP şablonunun ${alan.gizli} bölümü (parça, paragraf ya da tablo satırı) için dosyada veri yok; UYAP'taki gibi gösterilmedi.`]
+        : []),
+    ]
 
 /** Satırlara böler; varlık olarak yazılmış (`&#13;`) bir CR de satır sonu sayılır. */
 const satirla = (metin: string) => (metin === '' ? [] : metin.split(/\r\n?|\n/))
@@ -958,7 +1040,7 @@ async function panelde(
       uyari: [
         ...(imzali ? ['e-imza paketi var, doğrulanmadı'] : []),
         ...(belge.gorsel ? [`${belge.gorsel} görsel gösterilmiyor`] : []),
-        ...(belge.alan ? ['şablon alanlarının değeri değil adı görünüyor'] : []),
+        ...alanUyarilari(belge.alan),
       ].join(' · '),
     })
     await update($, bolum, () => 0)
@@ -1174,12 +1256,7 @@ export const register: Register = on => {
         notlar.push(`Belgede ${belge.gorsel} görsel ya da barkod var; içerikleri bu metinde yok.`)
       }
 
-      if (belge.alan) {
-        notlar.push(
-          'DİKKAT: Belge UYAP şablon alanları taşıyor. Alanların değeri yerine adı yazılı, gerçek ' +
-            'değerler bu metinde yok; belgenin tam metni ancak UYAP\'ta görülür.',
-        )
-      }
+      notlar.push(...alanNotlari(belge.alan))
 
       if (imzali) {
         notlar.push('Arşivde e-imza paketi var; imza doğrulanmadı, kimin imzaladığı okunmadı.')
