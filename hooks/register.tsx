@@ -5,22 +5,45 @@ import type {
   Register,
   ToolCallResult,
 } from 'claude-code'
+import { varliklariCoz, xmlAgaci } from './xml'
+import type { XmlOgesi } from './xml'
+import { metneDok, satirlari, satirMetni, yapiCoz } from './yapi'
+import type { Blok, Parca, Satir, Yapi } from './yapi'
 
 type OkunanDosya = BuiltinToolResults['Read']
+
+/** Bir UDF'den okunan belge. */
+type Belge = Yapi & {
+  /** Gömülü görsel ve barkod sayısı: "2", kesilmiş bir belgede "en az 2"; yoksa boş. */
+  gorsel: string
+  /** Arşivi açan araç; dosya zip değil de düz XML ise yok. */
+  arac?: Arac
+}
+
+type Arac = 'unzip' | 'tar'
+
+/**
+ * Panelde çizilen bir öğe: bir satır ya da bir tablo satırı. Metin LF'ye
+ * indirgenmiş, sekmeleri açılmış, denetim karakterleri ayıklanmış, 10.000
+ * karakterden uzun satırları parçalanmıştır.
+ */
+type PanelOgesi = {
+  /** Çizimde tuttuğu karakter ve düğüm; bölümler bunlara göre ayrılır. */
+  karakter: number
+  dugum: number
+} & ({ satir: Satir } | { tablo: number; hucreler: { en: number; satirlar: Satir[] }[] })
 
 /** /udf ile açılan belge, panelde çizileceği hâliyle. */
 type AcikBelge = {
   /** Dosyanın mutlak yolu. */
   yol: string
-  /**
-   * Panelde çizilecek satırlar: LF'ye indirgenmiş, sekmeleri açılmış, denetim
-   * karakterleri ayıklanmış, 10.000 karakterden uzun satırları parçalanmış.
-   */
-  satirlar: string[]
-  /** Bölümlerin `satirlar` içindeki başlangıç indeksleri. */
+  ogeler: PanelOgesi[]
+  /** Bölümlerin `ogeler` içindeki başlangıç indeksleri. */
   bolumler: number[]
   /** Belgenin satır sayısı (parçalanmadan önce). */
   satir: number
+  /** Başlığın altında yazılan, panelde görünmeyenler: imza, görsel, şablon alanı. */
+  uyari: string
 }
 
 /** Bağlamın doluluğu, token olarak: allow_large'ın sınırı buna göre konur. */
@@ -47,11 +70,15 @@ const KARAKTER_TOKEN = 2.5
 const ONEK = 8
 
 /**
- * Motor bir çizimde en çok 100.000 karakter ya da 20.000 düğüm (satır başına
- * iki) çizer ve aşan ağacı hiç çizmez. Bölümler bu sınırların altında tutulur.
+ * Motor bir çizimde en çok 100.000 karakter ya da 20.000 düğüm (tek biçimli
+ * satır başına iki) çizer ve aşan ağacı hiç çizmez. Bölümler bu sınırların
+ * altında tutulur.
  */
 const BOLUM_KARAKTER = 90_000
-const BOLUM_SATIR = 9_000
+const BOLUM_DUGUM = 18_000
+
+/** Bundan çok biçim parçası olan satır panelde biçimsiz çizilir. */
+const SATIR_PARCASI = 500
 
 /** Panelde tek satırın en fazla uzunluğu; uzun satır bu boyda parçalanır. */
 const PARCA = 10_000
@@ -131,15 +158,8 @@ const UDF_YAZILMAZ =
   'e-imza paketiyle birlikte) ya da UYAP XML\'i; düz metinle üzerine yazılırsa belge ' +
   'bozulur. Yeni bir UDF için UDF üreten bir araç kullanılmalı.'
 
-/** XML'in önceden tanımlı ve sayısal karakter varlıklarını çözer. */
-const ADLI: Record<string, string> = { lt: '<', gt: '>', amp: '&', quot: '"', apos: "'" }
-
-const varliklariCoz = (s: string) =>
-  s.replace(/&(#x[0-9a-fA-F]+|#[0-9]+|[A-Za-z]+);/g, (tam, ad: string) => {
-    if (!ad.startsWith('#')) return ADLI[ad] ?? tam
-    const kod = ad[1] === 'x' ? parseInt(ad.slice(2), 16) : parseInt(ad.slice(1), 10)
-    return kod > 0 && kod <= 0x10ffff ? String.fromCodePoint(kod) : tam
-  })
+/** Arşivdeki imza üyesi: UYAP `sign.sgn` yazar; başka imzalayıcılar p7s/p7m. */
+const IMZA_UYESI = /(?:^|\/)[^/]*\.(?:sgn|p7s|p7m)$/i
 
 /**
  * İlk `<content>` açılış etiketinin bittiği yer ve kendiliğinden kapanıp
@@ -233,6 +253,21 @@ function icerikMetni(xml: string): { metin: string; kapandi: boolean; bitis: num
 }
 
 /**
+ * content.xml'in öğe listesinden sonrası. Metin gövdesindeki etikete benzer bir
+ * yazı nesne sanılmasın: arama `<elements>`ten, o yoksa içerik öğesinin bittiği
+ * yerden başlar.
+ */
+function ogeListesi(xml: string, icerikSonu: number): string {
+  const sonra = xml.indexOf('<elements', icerikSonu)
+  const liste = sonra >= 0 ? sonra : xml.indexOf('<elements')
+
+  return xml.slice(liste >= 0 ? liste : icerikSonu)
+}
+
+/**
+ * Yapısı çözülemeyen belgenin metni (bkz. `yapiCoz`): havuz olduğu gibi, yalnız
+ * yer tutucuları silinmiş.
+ *
  * UDF her gömülü görsel ve barkod için metne tek bir U+00B8 (`¸`) yer tutucu
  * koyar; nesne `<elements>` altında o ofseti gösterir. Boşluk (`space`)
  * nesnelerinin çoğu ise metindeki gerçek bir boşluğu gösterir. Bu yüzden yalnız
@@ -243,13 +278,8 @@ function icerikMetni(xml: string): { metin: string; kapandi: boolean; bitis: num
  * sırasıyla yazılır; görünen son öğenin bittiği yerden sonraki her `¸`,
  * kesiğin ötesinde kalan bir nesnenin yer tutucusu sayılır.
  */
-function yerTutuculariSil(metin: string, xml: string, icerikSonu: number, kesik: boolean): string {
+function yerTutuculariSil(metin: string, ogeler: string, kesik: boolean): string {
   const konumlar: number[] = []
-  // Metin gövdesindeki etikete benzer bir yazı nesne sanılmasın: arama öğe
-  // listesinden, o yoksa içerik öğesinin bittiği yerden başlar.
-  const sonra = xml.indexOf('<elements', icerikSonu)
-  const liste = sonra >= 0 ? sonra : xml.indexOf('<elements')
-  const ogeler = xml.slice(liste >= 0 ? liste : icerikSonu)
   let bitis = 0
 
   for (const [, ad, nitelikler = ''] of ogeler.matchAll(/<(\w+)\b([^>]*)/g)) {
@@ -297,109 +327,6 @@ function yerTutuculariSil(metin: string, xml: string, icerikSonu: number, kesik:
 
 /** Dava dökümünde yazılan en derin düzey. */
 const DAVA_DERINLIK = 64
-
-/** XML ağacında bir öğe; çocukları metin (CDATA ya da çözülmüş düz metin) ve öğeler, belge sırasıyla. */
-type XmlOgesi = { ad: string; nitelikler: [string, string][]; cocuklar: (XmlOgesi | string)[] }
-
-/** Açılış etiketi: tırnaklı nitelik değerindeki `>` etiketi bitirmez, ad her harfi (ş, İ) taşır. */
-const ACILIS = /<([^\s/>!?]+)((?:\s+[^\s=/>]+\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*(\/?)>/y
-const NITELIK = /([^\s=/>]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g
-
-/**
- * Küçük, yığınlı bir XML okuyucusu: yorum, işlem talimatı ve DOCTYPE atlanır;
- * CDATA olduğu gibi, düz metin varlıkları çözülerek metin olur. Kök öğeyi
- * döndürür; etiketler eşleşmiyorsa ya da belge yarımsa null.
- */
-function xmlAgaci(xml: string): XmlOgesi | null {
-  const belge: XmlOgesi = { ad: '', nitelikler: [], cocuklar: [] }
-  const yigin = [belge]
-  let i = 0
-
-  while (i < xml.length) {
-    const ust = yigin[yigin.length - 1] ?? belge
-    let son: number
-
-    if (xml[i] !== '<') {
-      son = xml.indexOf('<', i)
-      son = son < 0 ? xml.length : son
-      ust.cocuklar.push(varliklariCoz(xml.slice(i, son)))
-      i = son
-    } else if (xml.startsWith('<![CDATA[', i)) {
-      son = xml.indexOf(']]>', i + 9)
-      if (son < 0) return null
-      ust.cocuklar.push(xml.slice(i + 9, son))
-      i = son + 3
-    } else if (xml.startsWith('<!--', i)) {
-      son = xml.indexOf('-->', i + 4)
-      if (son < 0) return null
-      i = son + 3
-    } else if (xml.startsWith('<?', i)) {
-      son = xml.indexOf('?>', i + 2)
-      if (son < 0) return null
-      i = son + 2
-    } else if (xml.startsWith('<!', i)) {
-      // DOCTYPE ya da başka bir bildirim: tırnak dışındaki ilk `>`'de biter;
-      // iç altküme (`[...]`) içindeki `>` ve tırnaklı `]` onu bitirmez.
-      son = bildirimSonu(xml, i)
-      if (son < 0) return null
-      i = son + 1
-    } else if (xml.startsWith('</', i)) {
-      son = xml.indexOf('>', i + 2)
-      if (son < 0 || yigin.length < 2 || xml.slice(i + 2, son).trim() !== ust.ad) return null
-      yigin.pop()
-      i = son + 1
-    } else {
-      ACILIS.lastIndex = i
-      const etiket = ACILIS.exec(xml)
-      if (!etiket) return null
-      const oge: XmlOgesi = {
-        ad: etiket[1] ?? '',
-        nitelikler: [...(etiket[2] ?? '').matchAll(NITELIK)].map(
-          // XML 1.0 §3.3.3: nitelikteki çıplak sekme ve satır sonu boşluk sayılır.
-          (n): [string, string] => [n[1] ?? '', varliklariCoz((n[2] ?? n[3] ?? '').replace(/[\t\n\r]/g, ' '))],
-        ),
-        cocuklar: [],
-      }
-      ust.cocuklar.push(oge)
-      if (etiket[3] !== '/') yigin.push(oge)
-      i = ACILIS.lastIndex
-    }
-  }
-
-  // Belge tek bir kök öğedir; ondan önce ya da sonra yalnız boşluk olabilir.
-  const kokler = belge.cocuklar.filter((c): c is XmlOgesi => typeof c !== 'string')
-  const fazlasi = belge.cocuklar.some(c => typeof c === 'string' && c.trim() !== '')
-
-  return yigin.length === 1 && kokler.length === 1 && !fazlasi ? (kokler[0] ?? null) : null
-}
-
-/**
- * `<!` ile başlayan bildirimin bittiği `>`'nin yeri; yoksa -1. Tırnaklı
- * literallerin ve iç altkümenin (`[...]`) içindeki `>` ile `]` sayılmaz.
- * Tek geçiştir: belgenin geri kalanını her bildirim için yeniden taramaz.
- */
-function bildirimSonu(xml: string, i: number): number {
-  let tirnak = ''
-  let altKume = false
-
-  for (let k = i + 2; k < xml.length; k++) {
-    const c = xml[k]
-
-    if (tirnak) {
-      if (c === tirnak) tirnak = ''
-    } else if (c === '"' || c === "'") {
-      tirnak = c
-    } else if (c === '[') {
-      altKume = true
-    } else if (c === ']') {
-      altKume = false
-    } else if (c === '>' && !altKume) {
-      return k
-    }
-  }
-
-  return -1
-}
 
 /**
  * UYAP'ın dava bilgisi dökümü `.udf` uzantısıyla da kaydedilebiliyor: zip değil,
@@ -529,7 +456,7 @@ async function mutlakYol($: EngineInterface, ham: string): Promise<string> {
 async function contentXml(
   $: EngineInterface,
   yol: string,
-): Promise<{ xml: string; kesik: boolean }> {
+): Promise<{ xml: string; kesik: boolean; arac?: Arac }> {
   // unzip arşiv adını joker kalıp sayar: `dava[12].udf` yoksa `dava1.udf`'yi
   // sessizce açar. Dosya varsa önce birebir adı dener, o yüzden varlık önce
   // denetlenir. exists yalnız ağ konumunda reddeder; o karar unzip'e kalır.
@@ -568,7 +495,7 @@ async function contentXml(
       .catch(() => undefined)
 
     if (tar && tar.exitCode === 0) {
-      return { xml: tar.stdout, kesik: tar.isStdoutTruncated }
+      return { xml: tar.stdout, kesik: tar.isStdoutTruncated, arac: 'tar' }
     }
 
     // Yalnız libarchive'in şifreye özgü iletisi. --passphrase'i tanımayan bir tar
@@ -602,7 +529,7 @@ async function contentXml(
 
   // 1 uyarıdır (ör. arşivin başında fazladan bayt); üye yine de çıkar.
   if (cikti.exitCode === 0 || (cikti.exitCode === 1 && cikti.stdout !== '')) {
-    return { xml: cikti.stdout, kesik: cikti.isStdoutTruncated }
+    return { xml: cikti.stdout, kesik: cikti.isStdoutTruncated, arac: 'unzip' }
   }
 
   if (cikti.exitCode === 11) {
@@ -631,16 +558,50 @@ async function contentXml(
   throw new Error(cikti.stderr.trim().split('\n')[0] || `unzip ${cikti.exitCode} ile çıktı`)
 }
 
-/** Zip'i açıp düz metni çıkarır: satır sonları LF'ye indirgenmiş, yer tutucular silinmiş. */
-async function udfMetni($: EngineInterface, yol: string): Promise<string> {
-  const { xml: ham, kesik } = await contentXml($, yol)
+/**
+ * Arşivde imza paketi var mı. Yalnız üye adlarına bakılır: paket açılmaz, imza
+ * doğrulanmaz. Liste alınamazsa undefined.
+ */
+async function imzaliMi($: EngineInterface, yol: string, arac: Arac | undefined): Promise<boolean | undefined> {
+  if (!arac) {
+    return false
+  }
+
+  const liste = await $.process
+    .run(arac === 'unzip' ? ['unzip', '-Z1', yol] : ['tar', '-tf', yol], { timeoutMs: ACMA_SURESI })
+    .catch(() => undefined)
+
+  return liste && liste.exitCode !== null && liste.exitCode <= 1
+    ? liste.stdout.split(/\r?\n/).some(ad => IMZA_UYESI.test(ad))
+    : undefined
+}
+
+/** Yapısı olmayan bir metin: satır satır, tek gövde. */
+const duzBelge = (metin: string): Belge => ({
+  ust: [],
+  govde: satirla(metin).map(satir => ({ parcalar: satir === '' ? [] : [{ metin: satir }] })),
+  alt: [],
+  alan: false,
+  gorsel: '',
+})
+
+/** Arşivi açıp belgeyi çıkarır: satır sonları LF'ye indirgenmiş, yer tutucular silinmiş. */
+async function udfBelgesi($: EngineInterface, yol: string): Promise<Belge> {
+  const { xml: ham, kesik, arac } = await contentXml($, yol)
   // XML 1.0 §2.11: ayrıştırıcı CRLF ve tek CR'yi, CDATA içinde de, LF'ye çevirir.
   // UDF'nin eleman ofsetleri de bu indirgenmiş metne göredir.
   const xml = ham.replace(/\r\n?/g, '\n')
   const icerik = icerikMetni(xml)
 
   if (icerik?.kapandi) {
-    return yerTutuculariSil(icerik.metin, xml, icerik.bitis, kesik)
+    const ogeler = ogeListesi(xml, icerik.bitis)
+    const gorsel = ogeler.match(/<(?:image|barcode)\b/g)?.length
+
+    return {
+      ...(yapiCoz(xml, icerik.metin, kesik) ?? duzBelge(yerTutuculariSil(icerik.metin, ogeler, kesik))),
+      gorsel: gorsel ? `${kesik ? 'en az ' : ''}${gorsel}` : '',
+      ...(arac ? { arac } : {}),
+    }
   }
 
   if (kesik) {
@@ -658,7 +619,7 @@ async function udfMetni($: EngineInterface, yol: string): Promise<string> {
   }
 
   if (dava !== null) {
-    return dava
+    return duzBelge(dava)
   }
 
   // <content> öğesi olmayan, şablon dışı yazılmış belgeler: ilk CDATA metindir.
@@ -667,7 +628,7 @@ async function udfMetni($: EngineInterface, yol: string): Promise<string> {
   const cdataSonu = cdata < 0 ? -1 : xml.indexOf(']]>', cdata + 9)
 
   if (cdataSonu >= 0) {
-    return xml.slice(cdata + 9, cdataSonu)
+    return { ...duzBelge(xml.slice(cdata + 9, cdataSonu)), ...(arac ? { arac } : {}) }
   }
 
   throw new Error('content.xml içinde metin bulunamadı')
@@ -681,14 +642,37 @@ const satirla = (metin: string) => (metin === '' ? [] : metin.split(/\r\n?|\n/))
  * sekmeyi 0 sayar, satır çerçeveden taşar), denetim karakterleri atılır (ESC
  * dizisi terminale komut olarak gider), boş satır tek boşlukla yer tutar.
  */
-function ekranSatiri(satir: string): string {
-  let cikti = ''
+function ekranParcalari(parcalar: Parca[]): Parca[] {
+  const cikti: Parca[] = []
+  let sutun = 0
 
-  for (const harf of satir.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '')) {
-    cikti += harf === '\t' ? ' '.repeat(8 - (cikti.length % 8)) : harf
+  for (const parca of parcalar) {
+    let metin = ''
+
+    for (const harf of parca.metin.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '')) {
+      const yazilan = harf === '\t' ? ' '.repeat(8 - (sutun % 8)) : harf
+
+      metin += yazilan
+      sutun += yazilan.length
+    }
+
+    if (metin !== '') {
+      cikti.push({ ...parca, metin })
+    }
   }
 
-  return cikti === '' ? ' ' : cikti
+  return cikti.length ? cikti : [{ metin: ' ' }]
+}
+
+/** Satırın panelde çizilecek hâli; çizime sığmayan satır biçimini bırakıp bölünür. */
+function ekranSatirlari(satir: Satir, soluk: boolean): Satir[] {
+  const parcalar = ekranParcalari(satir.parcalar)
+  const metin = satirMetni({ parcalar })
+  const ek = { ...(satir.hiza ? { hiza: satir.hiza } : {}), ...(soluk ? { soluk: true as const } : {}) }
+
+  return metin.length > PARCA || parcalar.length > SATIR_PARCASI
+    ? parcala(metin).map(p => ({ parcalar: [{ metin: p }], ...ek }))
+    : [{ parcalar, ...ek }]
 }
 
 /**
@@ -712,21 +696,56 @@ function parcala(satir: string): string[] {
   return parcalar
 }
 
-/** Satırları motorun çizim sınırının altında kalan bölümlere ayırır. */
-function bolumle(satirlar: string[]): number[] {
-  const baslar = [0]
-  let karakter = 0
-  let adet = 0
+/** Bir satırın çizimde tuttuğu düğüm: Text ve metni, her ek parça için bir çift, hizalayan kutu. */
+const satirDugumu = (s: Satir) => (s.parcalar.length > 1 ? 1 + 2 * s.parcalar.length : 2) + (s.hiza ? 1 : 0)
 
-  satirlar.forEach((satir, i) => {
-    if (adet > 0 && (karakter + satir.length > BOLUM_KARAKTER || adet >= BOLUM_SATIR)) {
-      baslar.push(i)
-      karakter = 0
-      adet = 0
+const topla = (sayilar: number[]) => sayilar.reduce((a, b) => a + b, 0)
+
+/** Belgenin blokları, çizilecekleri öğeler olarak. */
+function panelOgeleri(bloklar: Blok[], soluk = false): PanelOgesi[] {
+  const satirOgesi = (satir: Satir): PanelOgesi => ({
+    satir,
+    karakter: satirMetni(satir).length,
+    dugum: satirDugumu(satir),
+  })
+
+  return bloklar.flatMap((blok): PanelOgesi[] => {
+    if (!('hucreler' in blok)) {
+      return ekranSatirlari(blok, soluk).map(satirOgesi)
     }
 
-    karakter += satir.length
-    adet += 1
+    const hucreler = blok.hucreler.map(h => ({
+      en: h.en,
+      satirlar: satirlari(h.bloklar).flatMap(s => ekranSatirlari(s, soluk)),
+    }))
+    const tumu = hucreler.flatMap(h => h.satirlar)
+    const karakter = topla(tumu.map(s => satirMetni(s).length))
+    // Satırın kutusu, hücre kutuları ve tablonun çerçevesi.
+    const dugum = 2 + hucreler.length + topla(tumu.map(satirDugumu))
+
+    // Tek hücreli tablo bir çerçeveden ibaret; bir bölüme sığmayan satır ise
+    // bölünebilsin diye satır satır çizilir.
+    return hucreler.length > 1 && karakter <= BOLUM_KARAKTER && dugum <= BOLUM_DUGUM
+      ? [{ tablo: blok.tablo, hucreler, karakter, dugum }]
+      : tumu.map(satirOgesi)
+  })
+}
+
+/** Öğeleri motorun çizim sınırının altında kalan bölümlere ayırır. */
+function bolumle(ogeler: PanelOgesi[]): number[] {
+  const baslar = [0]
+  let karakter = 0
+  let dugum = 0
+
+  ogeler.forEach((oge, i) => {
+    if (dugum > 0 && (karakter + oge.karakter > BOLUM_KARAKTER || dugum + oge.dugum > BOLUM_DUGUM)) {
+      baslar.push(i)
+      karakter = 0
+      dugum = 0
+    }
+
+    karakter += oge.karakter
+    dugum += oge.dugum
   })
 
   return baslar
@@ -820,11 +839,143 @@ function argYolu(args: string, windows: boolean): string {
   return ham.replace(/\\([\s'"()[\]{}&;|<>$`*?!#~=%^,\\])/g, '$1')
 }
 
+/**
+ * Sağ tıklanan yerdeki .udf yolu. Bağlantıyı ve kodu model ya da okunan bir
+ * sayfa yazmış olabilir; kişi yalnız satırın adına tıklar. Bu yüzden ağ yolu
+ * (`\\sunucu\...`, `file://sunucu/...`: açmak Windows'ta o sunucuya kimlik
+ * bilgisi gönderir) ve başka şemalar burada hiç önerilmez.
+ */
+function menuYolu(ham: string, baglanti: boolean): string | undefined {
+  let yol = ham.trim()
+
+  if (baglanti) {
+    try {
+      yol = decodeURIComponent(yol.replace(/[?#].*$/s, '').replace(/^file:\/\/(?=\/)/i, ''))
+    } catch {
+      return undefined
+    }
+
+    // file:///C:/... sürücü harfinin önünde bir bölü bırakır.
+    yol = yol.replace(/^\/(?=[A-Za-z]:[\\/])/, '')
+  }
+
+  const uygun =
+    udfMu(yol) &&
+    yol.length <= 1024 &&
+    !/[\u0000-\u001f\u007f-\u009f]/.test(yol) &&
+    !/^[\\/]{2}/.test(yol) &&
+    !/^[A-Za-z][A-Za-z\d+.-]+:/.test(yol)
+
+  return uygun ? yol : undefined
+}
+
+/**
+ * Belgeyi panelde açar. Read'e yazılmış izin kuralları burada da uygulanır.
+ * Kişi kendisi istediğinde (komutu yazdı, menüden seçti) onay sorulmaz; 'ask'
+ * gereken bir yol, istek başka bir yerden (bir eklenti, bir kanal, başka bir
+ * oturum) geldiyse açılmaz. `koy`, açılan belgeyi panelin okuyacağı yere yazar.
+ */
+async function panelde(
+  $: EngineInterface,
+  ham: string,
+  kisiMi: boolean,
+  koy: (belge: AcikBelge) => void,
+): Promise<{ text: string; exitCode?: number }> {
+  try {
+    const yol = await mutlakYol($, ham)
+
+    if (cekirdekYonlendirmesi(yol)) {
+      return { text: `${kisaAd(yol)} çekirdeğin yönlendirdiği bir yazımla açılamaz; dosyanın kendi yolunu verin.`, exitCode: 1 }
+    }
+
+    const karar = await $.tool.check({ tool: 'Read', input: { file_path: yol } })
+
+    if (karar.decision === 'deny') {
+      return { text: `${kisaAd(yol)} açılamadı: ${karar.reason ?? 'okuma izni yok'}`, exitCode: 1 }
+    }
+
+    if (karar.decision === 'ask' && !kisiMi) {
+      return {
+        text: `${kisaAd(yol)} okumak onay gerektiriyor; /udf komutunu kendiniz yazın.`,
+        exitCode: 1,
+      }
+    }
+
+    const belge = await udfBelgesi($, yol)
+    const imzali = await imzaliMi($, yol, belge.arac)
+    const satirlar = [belge.ust, belge.govde, belge.alt].flatMap(b => metneDok(b).satirlar)
+    const ogeler = [...panelOgeleri(belge.ust, true), ...panelOgeleri(belge.govde), ...panelOgeleri(belge.alt, true)]
+    const bolumler = bolumle(ogeler)
+
+    koy({
+      yol,
+      ogeler,
+      bolumler,
+      satir: satirlar.length,
+      uyari: [
+        ...(imzali ? ['e-imza paketi var, doğrulanmadı'] : []),
+        ...(belge.gorsel ? [`${belge.gorsel} görsel gösterilmiyor`] : []),
+        ...(belge.alan ? ['şablon alanları var'] : []),
+      ].join(' · '),
+    })
+    await update($, bolum, () => 0)
+    await update($, surum, n => n + 1)
+
+    const acilan = await $.ui.open({ id: PANE, title: `UDF — ${kisaAd(yol)}` })
+    const bolumNotu = bolumler.length > 1 ? ` Panelde ${bolumler.length} bölüm halinde.` : ''
+    const ozet =
+      `${kisaAd(yol)} açıldı: ${satirlar.length} satır, ${satirlar.join('\n').length} karakter.${bolumNotu}`
+
+    return { text: acilan.isPlaced ? ozet : `${ozet} Panel şu an çizilemiyor: ${acilan.reason}` }
+  } catch (hata) {
+    return { text: `${kisaAd(ham)} açılamadı: ${mesaj(hata)}`, exitCode: 1 }
+  }
+}
+
+/** Sağ tık menüsünden: panel açıldıysa söz gerekmez, açılamadıysa sebebi bildirimde. */
+async function menudenAc($: EngineInterface, yol: string, koy: (belge: AcikBelge) => void): Promise<void> {
+  const { text, exitCode } = await panelde($, yol, true, koy)
+
+  if (exitCode) {
+    $.ui.toast(text)
+  }
+}
+
+/**
+ * Menü satırı: "UDF'yi panelde aç", altında açılacak mutlak yol; kişi onu
+ * görerek seçer. Tıklanan yer bir .udf göstermiyorsa undefined.
+ */
+async function menuSatiri(
+  $: EngineInterface,
+  e: Parameters<EngineInterface['ui']['resolve']>[0],
+  ham: string | undefined,
+  baglanti: boolean,
+  koy: (belge: AcikBelge) => void,
+) {
+  const verilen = menuYolu(ham ?? '', baglanti)
+  const yol = verilen === undefined ? undefined : await mutlakYol($, verilen).catch(() => undefined)
+
+  if (yol === undefined) {
+    return undefined
+  }
+
+  const { Button, Text } = $.ui.resolve(e)
+
+  return (
+    <Button key="udf-ac" onPress={() => menudenAc($, yol, koy)}>
+      UDF'yi panelde aç <Text dimColor>{yol}</Text>
+    </Button>
+  )
+}
+
 export const register: Register = on => {
   // Açık belge ve okuma defteri bu yüklemenin kendi belleğinde durur; her
   // yükleme temiz başlar.
   let acikBelge: AcikBelge | undefined
   const defter: Defter = { tokens: -1, harcanan: 0 }
+  const koy = (belge: AcikBelge) => {
+    acikBelge = belge
+  }
 
   // Read bir .udf okuduğunda araç metni değil zip'in ham baytlarını görür. Hook,
   // motorun izin zincirini yürüttükten sonra zip'ten çıkan düz metni Read'in
@@ -877,9 +1028,10 @@ export const register: Register = on => {
     // İzin yalnız zincirin okuduğu dosya için alındı. Bir PreToolUse hook'u
     // (updatedInput) ya da alttaki bir hook okumayı başka bir dosyaya çevirdiyse
     // sonuç o dosyanın yolunu taşır; özgün dosya açılmaz.
-    const okuma = zincir.result as OkunanDosya | undefined
+    // `file_unchanged`: aynı dosya yeniden okunurken eski sürümlerin cevabı.
+    const okuma = zincir.result as { type?: string; file?: { filePath?: string } } | undefined
     const ayniDosya =
-      (okuma?.type === 'text' || okuma?.type === 'file_unchanged') && okuma.file.filePath === yol
+      (okuma?.type === 'text' || okuma?.type === 'file_unchanged') && okuma.file?.filePath === yol
 
     if (!ayniDosya) {
       return { deny: `${$.plugin.name}: bir hook okumayı başka bir dosyaya yönlendirdi; ${ad} metni verilmedi.` }
@@ -893,16 +1045,20 @@ export const register: Register = on => {
       return { deny: `${$.plugin.name}: ${ad} okuma sırasında başka bir dosyaya döndü; metin verilmedi.` }
     }
 
-    let metin: string
+    let belge: Belge
 
     try {
-      metin = await udfMetni($, sonra ?? yol)
+      belge = await udfBelgesi($, sonra ?? yol)
     } catch (hata) {
       // Gerçek Read'in sonucu ham zip baytları; sebebi söyleyip duruyoruz.
       return { deny: `${$.plugin.name}: ${ad} açılamadı: ${mesaj(hata)}` }
     }
 
-    const satirlar = satirla(metin)
+    // Alt bilgi belgenin sonunda: dosyada gövdeden önce yazılı durur.
+    const ust = metneDok(belge.ust)
+    const govde = metneDok(belge.govde)
+    const alt = metneDok(belge.alt)
+    const satirlar = [...ust.satirlar, ...govde.satirlar, ...alt.satirlar]
     // Read şemasının anlamsal boolean'ı gibi: "true" metni de true sayılır.
     const buyuk = e.allow_large === true || (e.allow_large as unknown) === 'true'
     const basla = Math.max(1, offset.n ?? 1) // offset 0, çekirdekteki gibi, baştan demek
@@ -911,6 +1067,7 @@ export const register: Register = on => {
     // Bağlam ölçüsü ana döngünün; bir alt ajanın penceresi o değil, alt ajan
     // allow_large'da da normal bir sayfa alır.
     const durum = buyuk && e.agentId === undefined ? await baglam($) : undefined
+    const imzali = basla === 1 && (await imzaliMi($, sonra ?? yol, belge.arac))
 
     // Buradan sona kadar await yok: sınırı okuyan ile harcamayı yazan arasına
     // aynı yanıttaki başka bir okuma giremez.
@@ -950,6 +1107,41 @@ export const register: Register = on => {
     const notlar = [
       `${ad} bir UDF'den çıkarılmış düz metin; dosyanın kendisi metin değil, Write ya da Edit ile değiştirilemez.`,
     ]
+
+    if (dilim.length && (ust.tablo || govde.tablo || alt.tablo)) {
+      notlar.push(
+        'Tablo satırları `| hücre | hücre |` biçiminde; hücre içindeki satır sonu `<br>`, `|` işareti `\\|` yazıldı.',
+      )
+    }
+
+    // Belgenin bütününe ilişkin olanlar yalnız baştan okunurken söylenir.
+    if (basla === 1) {
+      const ustSonu = ust.satirlar.length
+      const altBasi = satirlar.length - alt.satirlar.length
+
+      if (ustSonu) {
+        notlar.push(`Satır 1-${ustSonu} üst bilgi, belgenin gövdesi değil.`)
+      }
+
+      if (alt.satirlar.length) {
+        notlar.push(`Satır ${altBasi + 1}-${satirlar.length} alt bilgi, belgenin gövdesi değil.`)
+      }
+
+      if (belge.gorsel) {
+        notlar.push(`Belgede ${belge.gorsel} görsel ya da barkod var; içerikleri bu metinde yok.`)
+      }
+
+      if (belge.alan) {
+        notlar.push(
+          'Belge UYAP şablon alanları taşıyor: kimi yerde alanın değeri yerine adı görünebilir; ' +
+            'UYAP\'ta gösterilen metinle karşılaştırılmalı.',
+        )
+      }
+
+      if (imzali) {
+        notlar.push('Arşivde e-imza paketi var; imza doğrulanmadı, kimin imzaladığı okunmadı.')
+      }
+    }
 
     if (kesildi) {
       const bitis = basla + dilim.length - 1
@@ -1015,51 +1207,25 @@ export const register: Register = on => {
       return { text: `${kisaAd(ham)} bir .udf dosyası değil.`, exitCode: 1 }
     }
 
-    try {
-      const yol = await mutlakYol($, ham)
-
-      if (cekirdekYonlendirmesi(yol)) {
-        return { text: `${kisaAd(yol)} çekirdeğin yönlendirdiği bir yazımla açılamaz; dosyanın kendi yolunu verin.`, exitCode: 1 }
-      }
-
-      // Read'e yazılmış izin kuralları /udf'ye de uygulanır. Komutu kişi kendisi
-      // yazdığında onay sorulmaz; 'ask' gereken bir yol, komut başka bir yerden
-      // (bir eklenti, bir kanal, başka bir oturum) geldiyse açılmaz.
-      const karar = await $.tool.check({ tool: 'Read', input: { file_path: yol } })
-
-      if (karar.decision === 'deny') {
-        return { text: `${kisaAd(yol)} açılamadı: ${karar.reason ?? 'okuma izni yok'}`, exitCode: 1 }
-      }
-
-      if (karar.decision === 'ask' && !KISI_KOKENI.has(e.origin.kind)) {
-        return {
-          text: `${kisaAd(yol)} okumak onay gerektiriyor; /udf komutunu kendiniz yazın.`,
-          exitCode: 1,
-        }
-      }
-
-      const metin = await udfMetni($, yol)
-      const mantiksal = satirla(metin)
-      const satirlar = mantiksal.map(ekranSatiri).flatMap(parcala)
-      const bolumler = bolumle(satirlar)
-
-      acikBelge = { yol, satirlar, bolumler, satir: mantiksal.length }
-      await update($, bolum, () => 0)
-      await update($, surum, n => n + 1)
-
-      const acilan = await $.ui.open({ id: PANE, title: `UDF — ${kisaAd(yol)}` })
-      const bolumNotu = bolumler.length > 1 ? ` Panelde ${bolumler.length} bölüm halinde.` : ''
-      const ozet =
-        `${kisaAd(yol)} açıldı: ${mantiksal.length} satır, ${metin.length} karakter.${bolumNotu}`
-
-      return { text: acilan.isPlaced ? ozet : `${ozet} Panel şu an çizilemiyor: ${acilan.reason}` }
-    } catch (hata) {
-      return { text: `${kisaAd(ham)} açılamadı: ${mesaj(hata)}`, exitCode: 1 }
-    }
+    return panelde($, ham, KISI_KOKENI.has(e.origin.kind), koy)
   }).catch(($, e, next) => ({
     text: `/udf başarısız: ${next.error.message ?? 'süre aşıldı'}`,
     exitCode: 1,
   }))
+
+  // Masaüstünde sağ tık: bir .udf'yi gösteren bağlantı, kod ya da seçim
+  // üzerinde "UDF'yi panelde aç". Menüyü tanımayan sürümlerde hiç çağrılmaz.
+  on('ui.render', { component: 'ContextMenu', props: { link: { href: /\.udf/i } } }, async ($, e, next) =>
+    (await menuSatiri($, e, e.props.link?.href, true, koy)) ?? next(e),
+  )
+
+  on('ui.render', { component: 'ContextMenu', props: { code: { text: /\.udf\s*$/i } } }, async ($, e, next) =>
+    (await menuSatiri($, e, e.props.code?.text, false, koy)) ?? next(e),
+  )
+
+  on('ui.render', { component: 'ContextMenu', props: { selection: { text: /\.udf\s*$/i } } }, async ($, e, next) =>
+    (await menuSatiri($, e, e.props.selection?.text, false, koy)) ?? next(e),
+  )
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Button, Text } = $.ui.resolve(e)
@@ -1080,7 +1246,7 @@ export const register: Register = on => {
     const toplam = Math.max(1, acik.bolumler.length)
     const k = Math.min(Math.max(0, await read($, bolum)), toplam - 1)
     const bas = acik.bolumler[k] ?? 0
-    const son = acik.bolumler[k + 1] ?? acik.satirlar.length
+    const son = acik.bolumler[k + 1] ?? acik.ogeler.length
 
     // Göreli adım: çizim yenilenmeden gelen ikinci basış da bir bölüm daha
     // ilerletir. Kaydırma yapılamazsa (pencere o arada kıpırdadı) bölüm yine
@@ -1091,6 +1257,60 @@ export const register: Register = on => {
       )
     }
 
+    const bicim = (p: Parca) => ({
+      ...(p.kalin ? { bold: true } : {}),
+      ...(p.italik ? { italic: true } : {}),
+      ...(p.altiCizili ? { underline: true } : {}),
+      ...(p.ustuCizili ? { strikethrough: true } : {}),
+    })
+
+    const satirCiz = (s: Satir) => {
+      const renk = s.soluk ? { dimColor: true } : {}
+      const [tek] = s.parcalar
+      const yazi =
+        s.parcalar.length === 1 && tek ? (
+          <Text wrap="wrap" {...renk} {...bicim(tek)}>{tek.metin}</Text>
+        ) : (
+          <Text wrap="wrap" {...renk}>
+            {s.parcalar.map(p => <Text {...bicim(p)}>{p.metin}</Text>)}
+          </Text>
+        )
+
+      return s.hiza ? (
+        <Box flexDirection="row" justifyContent={s.hiza === 'orta' ? 'center' : 'flex-end'}>{yazi}</Box>
+      ) : yazi
+    }
+
+    // Aynı tablonun art arda satırları tek çerçevede toplanır.
+    const govde: ReturnType<typeof satirCiz>[] = []
+
+    for (let i = bas; i < son; ) {
+      const oge = acik.ogeler[i]
+
+      if (!oge || 'satir' in oge) {
+        if (oge) govde.push(satirCiz(oge.satir))
+        i += 1
+        continue
+      }
+
+      const satirlar: ReturnType<typeof satirCiz>[] = []
+
+      for (let t = acik.ogeler[i]; i < son && t && 'tablo' in t && t.tablo === oge.tablo; t = acik.ogeler[i]) {
+        satirlar.push(
+          <Box flexDirection="row">
+            {t.hucreler.map(hucre => (
+              <Box flexDirection="column" width={`${hucre.en}%`} paddingRight={1}>
+                {hucre.satirlar.map(satirCiz)}
+              </Box>
+            ))}
+          </Box>,
+        )
+        i += 1
+      }
+
+      govde.push(<Box flexDirection="column" borderStyle="round" borderDimColor>{satirlar}</Box>)
+    }
+
     // Kaydırma motorun: bölümün tamamı çizilir, pencereyi motor scroll.offset'e
     // göre kaydırır. Ağaç bodyRows'a kırpılırsa sığar ve hiç kaydırılamaz.
     return (
@@ -1099,9 +1319,8 @@ export const register: Register = on => {
           {kisaAd(acik.yol)} · {acik.satir} satır
           {toplam > 1 ? ` · bölüm ${k + 1}/${toplam}` : ''}
         </Text>
-        {acik.satirlar.slice(bas, son).map(satir => (
-          <Text wrap="wrap">{satir}</Text>
-        ))}
+        {acik.uyari ? <Text dimColor wrap="wrap">{acik.uyari}</Text> : null}
+        {govde}
         {toplam > 1 ? (
           <Box flexDirection="row" gap={1}>
             {k > 0 ? <Button key="onceki" label="◀ Önceki bölüm" onPress={git(-1)} /> : null}
