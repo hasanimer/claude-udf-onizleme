@@ -50,7 +50,7 @@ const cikti = (stdout: string, ek: Partial<ProcessRunResult> = {}): ProcessRunRe
 /** Oturumun yerine geçer: izin verilir, dosya vardır, arşivden `xml`, listesinden `uyeler` çıkar. */
 function kur(
   on: On,
-  xml: string | ProcessRunResult,
+  xml: string | ProcessRunResult | ((argv: readonly string[]) => ProcessRunResult),
   {
     uyeler = 'content.xml\ndocumentproperties.xml\n' as string | ProcessRunResult,
     karar = 'allow' as 'allow' | 'ask' | 'deny',
@@ -73,7 +73,7 @@ function kur(
   on('process.run', (_, e) => {
     argvler.push(e.argv)
 
-    const sonuc = e.argv.includes('content.xml') ? xml : uyeler
+    const sonuc = typeof xml === 'function' ? xml(e.argv) : e.argv.includes('content.xml') ? xml : uyeler
 
     return { value: typeof sonuc === 'string' ? cikti(sonuc) : sonuc }
   })
@@ -248,12 +248,34 @@ test('bütün sayfayı taşıyan tek hücre ve çok uzun hücre satır satır ka
   expect(notlar).not.toContain('hücre |')
 })
 
-test('tabloda satır ya da hücre dışında kalan metin varsa hiçbir şey atlanmaz', async ($, on) => {
+test('tabloda satır ya da hücre dışında kalan metin atılmaz, boş nesne satır açmaz', async ($, on) => {
+  const { p, y, xml } = yazici()
+
+  kur(on, xml(
+    `<table>${y('\n', '', 'space')}<row><cell>${p('a')}</cell><cell>${p('b')}</cell>${p('hücre dışı')}</row>` +
+      `<row><cell>${p('c')}</cell><cell>${p('d')}</cell></row>${p('satır dışı')}</table>`,
+  ))
+
+  expect((await oku($)).metin.split('\n')).toEqual(['| a | b |', 'hücre dışı', '| c | d |', 'satır dışı'])
+})
+
+test('öğe listesi metin havuzundan önce yazılmışsa belge boş sanılmaz', async ($, on) => {
   const { p, xml } = yazici()
+  const tam = xml(p('DAVA DİLEKÇESİ') + p('Kabulüne,', numara(1)))
+  const [havuz = ''] = /<content>[\s\S]*?<\/content>/.exec(tam) ?? []
 
-  kur(on, xml(`<table><row><cell>${p('a')}</cell><cell>${p('b')}</cell></row>${p('satır dışı')}</table>`))
+  kur(on, tam.replace(havuz, '').replace('</template>', `${havuz}</template>`))
 
-  expect((await oku($)).metin).toBe('a\nb\nsatır dışı\n')
+  expect((await oku($)).metin.split('\n')).toEqual(['DAVA DİLEKÇESİ', '1. Kabulüne,'])
+})
+
+test('ayrıştırma doğrusal kalır: iç içe yazılmış parça etiketleri hızla geçilir', async ($, on) => {
+  kur(on, `<template><elements>${'<content '.repeat(300_000)}startOffset="0"></elements></template>`)
+
+  const basla = performance.now()
+
+  await expect(oku($)).rejects.toThrow('metin bulunamadı')
+  expect(performance.now() - basla).toBeLessThan(5_000)
 })
 
 test('alt bilgi dosyada başta dursa da sona yazılır; hangi satırların gövde olmadığı söylenir', async ($, on) => {
@@ -379,6 +401,62 @@ test('şablon alanı taşıyan belgede alan adının değer sanılmaması için 
   kur(on, xml(`<paragraph>${y('dosyaNo\n', 'fieldName="dosyaNo"', 'field')}</paragraph>`, '<data><dosyaNo>2026/1</dosyaNo></data>'))
 
   expect((await oku($)).notlar).toContain('şablon alanları')
+})
+
+// ── Windows'ta arşivi açmak ──────────────────────────────────────────────
+
+const SISTEM_TARI = 'C:\\Windows\\System32\\tar.exe'
+
+/** Windows oturumu: hangi aracın ne döndüreceği ayrı ayrı verilir; verilmeyen araç yoktur. */
+const kurWindows = (on: On, araclar: Record<string, ProcessRunResult>) =>
+  kur(on, argv => {
+    const sonuc = araclar[argv[0] ?? '']
+
+    if (!sonuc) throw new Error(`spawn ${argv[0]} ENOENT`)
+
+    return sonuc
+  })
+
+const ACILMADI = cikti('', { exitCode: 1, stderr: 'tar.exe: Error opening archive: Failed to open' })
+
+test("Windows'ta önce sistemin tar'ı kullanılır; yol olduğu gibi gider", async ($, on) => {
+  const { p, xml } = yazici()
+  const argvler = kurWindows(on, { [SISTEM_TARI]: cikti(xml(p('metin'))) })
+  const yol = "C:\\İndirilenler\\Ankara'dan(1).udf"
+
+  expect((await oku($, { file_path: yol })).metin).toBe('metin')
+  expect(argvler).toEqual([
+    [SISTEM_TARI, '--passphrase', '-', '-xOf', yol, 'content.xml'],
+    [SISTEM_TARI, '-tf', yol],
+  ])
+})
+
+test("Windows'ta tar'ın açamadığı ad unzip'e düz bölüyle verilir", async ($, on) => {
+  const { p, xml } = yazici()
+  const argvler = kurWindows(on, { [SISTEM_TARI]: ACILMADI, unzip: cikti(xml(p('metin'))) })
+
+  expect((await oku($, { file_path: 'C:\\Dosyalar\\dilekçe😀.udf' })).metin).toBe('metin')
+  expect(argvler.slice(1)).toEqual([
+    ['unzip', '-P', '', '-p', 'C:/Dosyalar/dilekçe😀.udf', 'content.xml'],
+    ['unzip', '-Z1', 'C:/Dosyalar/dilekçe😀.udf'],
+  ])
+})
+
+test("Windows'ta joker ya da tırnak sayılacak bir ad unzip'e hiç verilmez: başka dosyayı açabilir", async ($, on) => {
+  const { p, xml } = yazici()
+  const argvler = kurWindows(on, { [SISTEM_TARI]: ACILMADI, unzip: cikti(xml(p('BAŞKA DOSYA'))) })
+
+  for (const ad of ['dava[12]', "Ankara'dan", 'x{1}']) {
+    await expect(oku($, { file_path: `C:\\Dosyalar\\${ad}.udf` })).rejects.toThrow('açılamadı')
+  }
+
+  expect(argvler.map(a => a[0])).toEqual([SISTEM_TARI, SISTEM_TARI, SISTEM_TARI])
+})
+
+test("Windows'ta şifreli arşivin sebebi söylenir", async ($, on) => {
+  kurWindows(on, { [SISTEM_TARI]: cikti('', { exitCode: 1, stderr: 'content.xml: Passphrase required for this entry' }) })
+
+  await expect(oku($, { file_path: 'C:\\a.udf' })).rejects.toThrow('parola korumalı')
 })
 
 // ── Panel ────────────────────────────────────────────────────────────────

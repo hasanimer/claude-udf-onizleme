@@ -395,9 +395,18 @@ export function yapiCoz(xml: string, havuz: string, kesik: boolean): Yapi | null
     const n = coz(oge, ustu)
     const tabloEni = genislikler(nitelikleri(oge).columnSpans)
 
-    return ogeleri(oge, 'row').flatMap(satir => {
+    /** Satır ya da hücre dışında kalan öğeler; UYAP oraya boş bir `<space>` koyabiliyor, o yazılmaz. */
+    const disarida = (o: XmlOgesi, u: Nitelikler) =>
+      bloklari([o], u).filter(b => 'hucreler' in b || satirMetni(b).trim() !== '')
+
+    return ogeleri(oge).flatMap((satir): Blok[] => {
+      if (satir.ad !== 'row') {
+        return disarida(satir, n)
+      }
+
       const hucreler = ogeleri(satir, 'cell')
       const satirNiteligi = coz(satir, n)
+      const fazla = ogeleri(satir).filter(o => o.ad !== 'cell').flatMap(o => disarida(o, satirNiteligi))
       // UYAP satırı kendi genişlikleriyle, yoksa tablonunkiyle, o da uymuyorsa eşit böler.
       const en = [genislikler(nitelikleri(satir).columnSpans), tabloEni].find(l => l?.length === hucreler.length)
       const toplam = en?.reduce((a, b) => a + b, 0) ?? hucreler.length
@@ -409,8 +418,8 @@ export function yapiCoz(xml: string, havuz: string, kesik: boolean): Yapi | null
               en: Math.max(1, Math.floor(((en?.[i] ?? 1) * 100) / toplam)),
               bloklar: bloklari(ogeleri(h), coz(h, satirNiteligi)),
             })),
-          }]
-        : []
+          }, ...fazla]
+        : fazla
     })
   }
 

@@ -2,6 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type {
   BuiltinToolResults,
   EngineInterface,
+  ProcessRunResult,
   Register,
   ToolCallResult,
 } from 'claude-code'
@@ -16,11 +17,9 @@ type OkunanDosya = BuiltinToolResults['Read']
 type Belge = Yapi & {
   /** Gömülü görsel ve barkod sayısı: "2", kesilmiş bir belgede "en az 2"; yoksa boş. */
   gorsel: string
-  /** Arşivi açan araç; dosya zip değil de düz XML ise yok. */
-  arac?: Arac
+  /** Arşivin üye adlarını veren komut, onu açan araçla; dosya zip değil de düz XML ise yok. */
+  listele?: readonly string[]
 }
-
-type Arac = 'unzip' | 'tar'
 
 /**
  * Panelde çizilen bir öğe: bir satır ya da bir tablo satırı. Metin LF'ye
@@ -162,24 +161,36 @@ const UDF_YAZILMAZ =
 const IMZA_UYESI = /(?:^|\/)[^/]*\.(?:sgn|p7s|p7m)$/i
 
 /**
- * İlk `<content>` açılış etiketinin bittiği yer ve kendiliğinden kapanıp
- * kapanmadığı. Düzenli ifadeyle aranmaz: `>` hiç gelmeyen her `<content `
- * konumunda belgenin sonuna gidip geri izler, uydurma bir belgede süre
- * boyutun karesiyle büyürdü.
+ * Metin havuzunu taşıyan `<content>` açılış etiketinin bittiği yer ve
+ * kendiliğinden kapanıp kapanmadığı. Metin parçaları da `<content>` adını taşır
+ * ama `startOffset`leriyle havuzu gösterirler; kimi yazıcı öğe listesini
+ * havuzdan önce koyar, o yüzden onlar atlanır.
+ *
+ * Düzenli ifadeyle aranmaz: `>` hiç gelmeyen her `<content ` konumunda belgenin
+ * sonuna gidip geri izler, uydurma bir belgede süre boyutun karesiyle büyürdü.
  */
 function icerikAcilisi(xml: string): { son: number; bos: boolean } | null {
-  for (let i = xml.indexOf('<content'); i >= 0; i = xml.indexOf('<content', i + 8)) {
+  let i = xml.indexOf('<content')
+
+  while (i >= 0) {
     const c = xml[i + 8] ?? ''
 
     if (c === '>') return { son: i + 9, bos: false }
     if (c === '/' && xml[i + 9] === '>') return { son: i + 10, bos: true }
 
+    let ileri = i + 8
+
     if (/\s/.test(c)) {
       const kapa = xml.indexOf('>', i + 9)
 
       // Bu etiket kapanmıyorsa ötesinde kapanan bir `<content` da yoktur.
-      return kapa < 0 ? null : { son: kapa + 1, bos: xml[kapa - 1] === '/' }
+      if (kapa < 0) return null
+      if (!/\sstartOffset\s*=/.test(xml.slice(i + 8, kapa))) return { son: kapa + 1, bos: xml[kapa - 1] === '/' }
+
+      ileri = kapa
     }
+
+    i = xml.indexOf('<content', ileri)
   }
 
   return null
@@ -452,11 +463,16 @@ async function mutlakYol($: EngineInterface, ham: string): Promise<string> {
  * unzip başlatılamazsa aynı işi bsdtar (macOS, Windows) yapar. argv vektörü
  * kabuğa uğramadığı için dosya adındaki boşluk ya da Türkçe karakter sorun
  * çıkarmaz.
+ *
+ * Windows'ta sıra terstir. Oradaki unzip Git'inkidir ve aldığı yolu kabuk gibi
+ * yeniden çözer: ters bölüyü kaçış, köşeli ayracı joker, kesme işaretini tırnak
+ * sayıp dosyayı bulamaz ya da başkasını açar. Sistemin kendi tar'ı yolu olduğu
+ * gibi alır; yalnız kod sayfasında olmayan (emoji, Arapça) adları açamaz.
  */
 async function contentXml(
   $: EngineInterface,
   yol: string,
-): Promise<{ xml: string; kesik: boolean; arac?: Arac }> {
+): Promise<{ xml: string; kesik: boolean; listele?: readonly string[] }> {
   // unzip arşiv adını joker kalıp sayar: `dava[12].udf` yoksa `dava1.udf`'yi
   // sessizce açar. Dosya varsa önce birebir adı dener, o yüzden varlık önce
   // denetlenir. exists yalnız ağ konumunda reddeder; o karar unzip'e kalır.
@@ -474,6 +490,29 @@ async function contentXml(
     }
   }
 
+  const windows = /^(?:[A-Za-z]:|\\\\)/.test(yol)
+  let sistemTari: ProcessRunResult | undefined
+
+  if (windows) {
+    // Tam yolla: PATH'teki tar Git'in GNU tar'ı olabilir, o zip okumaz.
+    const tarYolu = `${(await $.env.get('SystemRoot').catch(() => undefined)) ?? 'C:\\Windows'}\\System32\\tar.exe`
+
+    try {
+      sistemTari = await $.process.run([tarYolu, '--passphrase', '-', '-xOf', yol, 'content.xml'], {
+        timeoutMs: ACMA_SURESI,
+      })
+    } catch (hata) {
+      if (/still running/i.test(mesaj(hata))) {
+        throw new Error(`arşiv ${ACMA_SURESI / 1000} saniyede açılamadı`)
+      }
+    }
+
+    if (sistemTari?.exitCode === 0) {
+      return { xml: sistemTari.stdout, kesik: sistemTari.isStdoutTruncated, listele: [tarYolu, '-tf', yol] }
+    }
+  }
+
+  const unzipYolu = windows ? yol.replace(/\\/g, '/') : yol
   let cikti
 
   // Şifreli bir üyede unzip de bsdtar da parolayı oturumun terminalinden
@@ -481,7 +520,11 @@ async function contentXml(
   // yazılır ve süre dolana kadar klavye beklenir. Sabit bir parola istemi
   // kapatır: unzip boş parolayı dener ve 82 ile çıkar, bsdtar "-" ile reddeder.
   try {
-    cikti = await $.process.run(['unzip', '-P', '', '-p', yol, 'content.xml'], {
+    if (windows && /[[\]{}*?'"]/.test(yol)) {
+      throw new Error('dosya adındaki ayraç ya da tırnak unzip ile açılamaz')
+    }
+
+    cikti = await $.process.run(['unzip', '-P', '', '-p', unzipYolu, 'content.xml'], {
       timeoutMs: ACMA_SURESI,
     })
   } catch (hata) {
@@ -490,12 +533,14 @@ async function contentXml(
     }
 
     // unzip yok. macOS ve Windows'un bsdtar'ı zip okur; Linux'un GNU tar'ı okumaz.
-    const tar = await $.process
-      .run(['tar', '--passphrase', '-', '-xOf', yol, 'content.xml'], { timeoutMs: ACMA_SURESI })
-      .catch(() => undefined)
+    const tar =
+      sistemTari ??
+      (await $.process
+        .run(['tar', '--passphrase', '-', '-xOf', yol, 'content.xml'], { timeoutMs: ACMA_SURESI })
+        .catch(() => undefined))
 
     if (tar && tar.exitCode === 0) {
-      return { xml: tar.stdout, kesik: tar.isStdoutTruncated, arac: 'tar' }
+      return { xml: tar.stdout, kesik: tar.isStdoutTruncated, listele: ['tar', '-tf', yol] }
     }
 
     // Yalnız libarchive'in şifreye özgü iletisi. --passphrase'i tanımayan bir tar
@@ -529,7 +574,7 @@ async function contentXml(
 
   // 1 uyarıdır (ör. arşivin başında fazladan bayt); üye yine de çıkar.
   if (cikti.exitCode === 0 || (cikti.exitCode === 1 && cikti.stdout !== '')) {
-    return { xml: cikti.stdout, kesik: cikti.isStdoutTruncated, arac: 'unzip' }
+    return { xml: cikti.stdout, kesik: cikti.isStdoutTruncated, listele: ['unzip', '-Z1', unzipYolu] }
   }
 
   if (cikti.exitCode === 11) {
@@ -562,14 +607,12 @@ async function contentXml(
  * Arşivde imza paketi var mı. Yalnız üye adlarına bakılır: paket açılmaz, imza
  * doğrulanmaz. Liste alınamazsa undefined.
  */
-async function imzaliMi($: EngineInterface, yol: string, arac: Arac | undefined): Promise<boolean | undefined> {
-  if (!arac) {
+async function imzaliMi($: EngineInterface, listele: readonly string[] | undefined): Promise<boolean | undefined> {
+  if (!listele) {
     return false
   }
 
-  const liste = await $.process
-    .run(arac === 'unzip' ? ['unzip', '-Z1', yol] : ['tar', '-tf', yol], { timeoutMs: ACMA_SURESI })
-    .catch(() => undefined)
+  const liste = await $.process.run(listele, { timeoutMs: ACMA_SURESI }).catch(() => undefined)
 
   return liste && liste.exitCode !== null && liste.exitCode <= 1
     ? liste.stdout.split(/\r?\n/).some(ad => IMZA_UYESI.test(ad))
@@ -587,7 +630,7 @@ const duzBelge = (metin: string): Belge => ({
 
 /** Arşivi açıp belgeyi çıkarır: satır sonları LF'ye indirgenmiş, yer tutucular silinmiş. */
 async function udfBelgesi($: EngineInterface, yol: string): Promise<Belge> {
-  const { xml: ham, kesik, arac } = await contentXml($, yol)
+  const { xml: ham, kesik, listele } = await contentXml($, yol)
   // XML 1.0 §2.11: ayrıştırıcı CRLF ve tek CR'yi, CDATA içinde de, LF'ye çevirir.
   // UDF'nin eleman ofsetleri de bu indirgenmiş metne göredir.
   const xml = ham.replace(/\r\n?/g, '\n')
@@ -600,7 +643,7 @@ async function udfBelgesi($: EngineInterface, yol: string): Promise<Belge> {
     return {
       ...(yapiCoz(xml, icerik.metin, kesik) ?? duzBelge(yerTutuculariSil(icerik.metin, ogeler, kesik))),
       gorsel: gorsel ? `${kesik ? 'en az ' : ''}${gorsel}` : '',
-      ...(arac ? { arac } : {}),
+      ...(listele ? { listele } : {}),
     }
   }
 
@@ -628,7 +671,7 @@ async function udfBelgesi($: EngineInterface, yol: string): Promise<Belge> {
   const cdataSonu = cdata < 0 ? -1 : xml.indexOf(']]>', cdata + 9)
 
   if (cdataSonu >= 0) {
-    return { ...duzBelge(xml.slice(cdata + 9, cdataSonu)), ...(arac ? { arac } : {}) }
+    return { ...duzBelge(xml.slice(cdata + 9, cdataSonu)), ...(listele ? { listele } : {}) }
   }
 
   throw new Error('content.xml içinde metin bulunamadı')
@@ -902,7 +945,7 @@ async function panelde(
     }
 
     const belge = await udfBelgesi($, yol)
-    const imzali = await imzaliMi($, yol, belge.arac)
+    const imzali = await imzaliMi($, belge.listele)
     const satirlar = [belge.ust, belge.govde, belge.alt].flatMap(b => metneDok(b).satirlar)
     const ogeler = [...panelOgeleri(belge.ust, true), ...panelOgeleri(belge.govde), ...panelOgeleri(belge.alt, true)]
     const bolumler = bolumle(ogeler)
@@ -915,7 +958,7 @@ async function panelde(
       uyari: [
         ...(imzali ? ['e-imza paketi var, doğrulanmadı'] : []),
         ...(belge.gorsel ? [`${belge.gorsel} görsel gösterilmiyor`] : []),
-        ...(belge.alan ? ['şablon alanları var'] : []),
+        ...(belge.alan ? ['şablon alanlarının değeri değil adı görünüyor'] : []),
       ].join(' · '),
     })
     await update($, bolum, () => 0)
@@ -1067,7 +1110,7 @@ export const register: Register = on => {
     // Bağlam ölçüsü ana döngünün; bir alt ajanın penceresi o değil, alt ajan
     // allow_large'da da normal bir sayfa alır.
     const durum = buyuk && e.agentId === undefined ? await baglam($) : undefined
-    const imzali = basla === 1 && (await imzaliMi($, sonra ?? yol, belge.arac))
+    const imzali = basla === 1 && (await imzaliMi($, belge.listele))
 
     // Buradan sona kadar await yok: sınırı okuyan ile harcamayı yazan arasına
     // aynı yanıttaki başka bir okuma giremez.
@@ -1133,8 +1176,8 @@ export const register: Register = on => {
 
       if (belge.alan) {
         notlar.push(
-          'Belge UYAP şablon alanları taşıyor: kimi yerde alanın değeri yerine adı görünebilir; ' +
-            'UYAP\'ta gösterilen metinle karşılaştırılmalı.',
+          'DİKKAT: Belge UYAP şablon alanları taşıyor. Alanların değeri yerine adı yazılı, gerçek ' +
+            'değerler bu metinde yok; belgenin tam metni ancak UYAP\'ta görülür.',
         )
       }
 

@@ -29,8 +29,8 @@ tek hücreli çerçeveler ve 2.000 karakteri aşan satırlar satır satır kalı
 sonuna alınır ve modele hangi satırların üst ya da alt bilgi olduğu söylenir.
 
 **Metinde olmayan şeyler de söylenir.** Belgede görsel ya da barkod varsa sayısı, arşivde
-e-imza paketi varsa bunun doğrulanmadığı, belge UYAP şablon alanları taşıyorsa kimi yerde
-değer yerine alan adı görünebileceği modele not edilir.
+e-imza paketi varsa bunun doğrulanmadığı, belge UYAP şablon alanları taşıyorsa değerler yerine
+alan adlarının yazılı olduğu modele not edilir.
 
 **`/udf <dosya yolu>` belgeyi kendi panelinde açar.** Panel kalın, italik, altı ve üstü çizili
 yazıyı, orta ve sağ hizayı, tabloları ve liste numaralarını çizer; üst ve alt bilgi soluk
@@ -85,7 +85,9 @@ Masaüstü uygulamasında: komut kutusunun yanındaki **+** → **Plugins** → 
 - Claude Code'un mod destekleyen bir sürümü (terminalde 2.1.287, masaüstünde 2.1.286 ve sonrası).
   Sağ tık menüsü daha yeni bir masaüstü sürümü ister; olmayan sürümde yalnız o satır çıkmaz.
 - Arşivi açmak için `unzip` (macOS ve çoğu Linux'ta kuruludur). `unzip` yoksa zip okuyabilen
-  bir `tar` (macOS ve Windows'taki bsdtar) kullanılır; Linux'un GNU tar'ı zip okumaz.
+  bir `tar` (macOS'taki bsdtar) kullanılır; Linux'un GNU tar'ı zip okumaz.
+- Windows'ta ek bir şey gerekmez: sistemin kendi `tar`'ı (`System32\tar.exe`) kullanılır. Onun
+  açamadığı, adında emoji ya da Arapça gibi harfler olan bir dosya için Git'in `unzip`'i denenir.
 
 ## Kullanım
 
@@ -126,14 +128,14 @@ Yani `permissions.deny` ile korunan bir klasördeki UDF, eklenti kurulu olsa da 
 
 - **Çalıştırdığı:** yalnız `.udf` dosyaları için, yerelde `unzip -P '' -p <dosya> content.xml`
   (yoksa `tar --passphrase - -xOf`) ve e-imza paketi var mı diye üye adları için
-  `unzip -Z1 <dosya>` (yoksa `tar -tf`). Komut kabuktan geçmez; dosya adı argüman olarak verilir.
+  `unzip -Z1 <dosya>` (yoksa `tar -tf`). Windows'ta önce `System32\tar.exe` çalışır. Komut kabuktan geçmez; dosya adı argüman olarak verilir.
   Sabit parola, şifreli bir arşivde terminalden parola istenmesini önler.
 - **Okuduğu:** dosyanın var olup olmadığına, türüne ve bağlarının çözüldüğü gerçek yola
   Claude Code'un dosya arayüzüyle bakar; göreli bir yolu oturum dizinine bağlar. Zip olmayan
   bir `.udf`'yi (düz XML olarak kaydedilmiş belge) ya da türünü söylemek için dosyanın
   kendisini (en çok 4 MiB) okur. `allow_large` istendiğinde okuma sınırı için oturumun bağlam
-  doluluğuna bakar. Ortam değişkeni olarak yalnız `~` ile başlayan bir yolu açmak için `HOME`
-  (Windows'ta `USERPROFILE`).
+  doluluğuna bakar. Ortam değişkeni olarak `~` ile başlayan bir yolu açmak için `HOME`
+  (Windows'ta `USERPROFILE`), Windows'ta sistemin `tar`'ını bulmak için `SystemRoot`.
 - **Gönderdiği:** hiçbir şey. Eklenti ağa çıkmaz, telemetri toplamaz, başka bir servise veri
   aktarmaz. Metin yalnız sizin oturumunuzdaki modele, `Read`'in kendi sonucu olarak gider ve
   her araç sonucu gibi Claude Code'un oturum kaydına girer.
@@ -154,8 +156,9 @@ uğramaz; `.udf` dosyasına inmeyen bir yazma da dokunulmadan geçer.
 - **Sayfa görünümü değildir.** Kenar boşlukları, yazı tipi, punto, renk, sayfa sonları ve
   görseller panele taşınmaz; panel bir sayfa değil, metin akışıdır. Kalın, italik ve hiza gibi
   biçim bilgisi yalnız panelde görünür, modele giden metinde yoktur.
-- UYAP şablon alanlarının (`<data>` bölümünden gelen değerler) yerine değer konmaz; belgede
-  böyle alanlar varsa söylenir.
+- **UYAP şablon alanlarının değeri gösterilmez.** Kimi UYAP belgesinde metnin bir bölümü dosyanın
+  `<data>` bölümünden gelir; eklenti orada değerin yerine alanın adını gösterir ve
+  belgenin eksik olduğunu söyler. Böyle bir belgenin tam metni ancak UYAP'ta görülür.
 - E-imza paketinin (`sign.sgn`) yalnız varlığı söylenir: içi okunmaz, imza doğrulanmaz. Parolayla şifrelenmiş bir arşiv
   açılmaz; sebebi söylenir.
 - Zip olmayan `.udf` dosyaları da tanınır: sıkıştırılmadan düz XML olarak kaydedilmiş
@@ -179,7 +182,7 @@ gerekir; 5.6, bu tiplerde derinlik sınırına takılır.
 `hooks/register.tsx` kancaları, izinleri ve paneli; `hooks/yapi.ts` belgenin yapısını (liste,
 tablo, üst ve alt bilgi, biçim); `hooks/xml.ts` XML okuyucusunu taşır.
 
-Testler 112 senaryoyu kapsar: okuma ve sayfalama, liste numaraları ve tablolar, metnin hiçbir
+Testler 118 senaryoyu kapsar: okuma ve sayfalama, liste numaraları ve tablolar, metnin hiçbir
 durumda kaybolmaması, bozuk, şifreli ya da alışılmadık UDF
 biçimleri, `unzip` olmayan sistemler, izin zinciri (metninde "binary file" geçen retler,
 `updatedInput` yönlendirmesi, bağ değişimi ve çekirdek yönlendirme yazımları dahil), yazma
